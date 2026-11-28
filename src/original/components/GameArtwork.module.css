@@ -78,15 +78,15 @@
   }
 
   .stickerWrap {
-    background: radial-gradient(circle at 30% 25%, #faf6ff 0%, #ebe3f7 100%);
-    border-color: rgb(214 202 246 / 0.5);
+    background: radial-gradient(circle at 30% 25%, #ebe4f5 0%, #dfd6ee 100%);
+    border-color: rgb(214 202 246 / 0.42);
     box-shadow:
-      0 0 0 1.5px rgb(156 130 250 / 0.28),
+      0 0 0 1.5px rgb(156 130 250 / 0.24),
       0 4px 14px rgb(0 0 0 / 0.36);
   }
 
-  .stickerImg {
-    mix-blend-mode: normal;
+  .stickerWrap::after {
+    opacity: 0.4;
   }
 }
 

@@ -1,6 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { BellRing, ChevronDown, Clock, Send, Sparkles } from 'lucide-react';
-import { AvatarDot, SeatRow } from '../../src/original/components/AvatarChip';
+import { AvatarDot } from '../../src/original/components/AvatarChip';
 import { GameStickerArt, HeroSquadIllustration } from '../../src/original/components/GameArtwork';
 import ticket from '../../src/original/components/RecommendationCard.module.css';
 import type { Candidate, GameTag } from '../../src/original/domain/types';
@@ -32,6 +32,8 @@ type HomeViewProps = Readonly<{
   candidates: Candidate[];
   onRebook: (draft: ReservationDraft) => void;
   write: WriteFn;
+  nudgeCooldowns?: Readonly<Record<string, number>>;
+  onNudgeSent?: (memberId: string, expiresAtPerf: number) => void;
 }>;
 
 export function HomeView({
@@ -47,6 +49,8 @@ export function HomeView({
   candidates,
   onRebook,
   write,
+  nudgeCooldowns,
+  onNudgeSent,
 }: HomeViewProps) {
   const [, setTick] = useState(0);
   const [availabilityOpen, setAvailabilityOpen] = useState(false);
@@ -54,9 +58,28 @@ export function HomeView({
   const [rebookOpen, setRebookOpen] = useState<string | null>(null);
   const [moreOptions, setMoreOptions] = useState(false);
   const [waitWarning, setWaitWarning] = useState<{id:string;reply:string} | null>(null);
+  const [launchNotice, setLaunchNotice] = useState('');
+  const [localNudgeCooldowns, setLocalNudgeCooldowns] = useState<Record<string, number>>({});
+  const [cooldownTick, setCooldownTick] = useState(0);
+  const [nudgeNotice, setNudgeNotice] = useState<{ inviteId: string; text: string } | null>(null);
+  const mountedRef = useRef(true);
+  const customRef = useRef(custom);
+  customRef.current = custom;
+  const isControlledCooldown = nudgeCooldowns !== undefined;
+  const activeNudgeCooldowns = nudgeCooldowns ?? localNudgeCooldowns;
+
   const elapsed = snap.clientClock === undefined ? 0 : Math.max(0, performance.now() - snap.clientClock);
   const now = snap.now + elapsed;
   const minutesSinceSync = Math.floor(elapsed / 60000);
+  const getLiveNow = () =>
+    snap.clientClock === undefined ? now : snap.now + Math.max(0, performance.now() - snap.clientClock);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (!active || snap.clientClock === undefined) return;
     const origin = snap.clientClock;
@@ -87,6 +110,61 @@ export function HomeView({
     schedule();
     return () => clearTimeout(timer);
   }, [active, snap]);
+  useEffect(() => {
+    if (!launchNotice) return;
+    const timer = setTimeout(() => setLaunchNotice(''), 4000);
+    return () => clearTimeout(timer);
+  }, [launchNotice]);
+  useEffect(() => {
+    if (!nudgeNotice) return;
+    const timer = setTimeout(() => setNudgeNotice(null), 4000);
+    return () => clearTimeout(timer);
+  }, [nudgeNotice]);
+  useEffect(() => {
+    const entries = Object.entries(activeNudgeCooldowns);
+    if (entries.length === 0) return;
+    const current = performance.now();
+    let nextDelay = Infinity;
+    let hasExpired = false;
+    for (const [, expiresAt] of entries) {
+      const remaining = expiresAt - current;
+      if (remaining <= 0) {
+        hasExpired = true;
+      } else if (remaining < nextDelay) {
+        nextDelay = remaining;
+      }
+    }
+    if (!isControlledCooldown && hasExpired) {
+      setLocalNudgeCooldowns((prev) => {
+        let changed = false;
+        const next: Record<string, number> = {};
+        for (const [k, exp] of Object.entries(prev)) {
+          if (exp > current) next[k] = exp;
+          else changed = true;
+        }
+        return changed ? next : prev;
+      });
+      return;
+    }
+    if (!Number.isFinite(nextDelay)) return;
+    const timer = setTimeout(() => {
+      const checkNow = performance.now();
+      if (isControlledCooldown) {
+        setCooldownTick((c) => c + 1);
+      } else {
+        setLocalNudgeCooldowns((prev) => {
+          let changed = false;
+          const next: Record<string, number> = {};
+          for (const [k, exp] of Object.entries(prev)) {
+            if (exp > checkNow) next[k] = exp;
+            else changed = true;
+          }
+          return changed ? next : prev;
+        });
+      }
+    }, Math.ceil(nextDelay) + 25);
+    return () => clearTimeout(timer);
+  }, [activeNudgeCooldowns, cooldownTick, isControlledCooldown]);
   const invites = snap.invites.map(i => i.expires_at <= now ? {...i, status:'expired' as const} : i);
   const activeInvites = invites.filter(i => i.status !== 'expired');
   const expiredInvites = invites.filter(i => i.status === 'expired');
@@ -100,6 +178,7 @@ export function HomeView({
   async function availability(choice:string) {
     if (busy || !me || me.availability_revision === undefined) return;
     const ok = await write('/api/availability', {choice, revision:me.availability_revision}, true, 'availability-'+choice);
+    if (!mountedRef.current) return;
     setAvailabilityRetry(ok ? null : choice);
     if (ok) setAvailabilityOpen(false);
   }
@@ -128,10 +207,41 @@ export function HomeView({
   }
   const customEmpty = game === 'custom' && !custom.trim();
 
-  function handleLaunch(e: FormEvent) {
+  function isNudgeCooling(memberId: string) {
+    const expiresAt = activeNudgeCooldowns[memberId];
+    return expiresAt !== undefined && performance.now() < expiresAt;
+  }
+
+  async function handleLaunch(e: FormEvent) {
     e.preventDefault();
     if (busy || customEmpty) return;
-    void write('/api/invites', { game, title: custom.trim() }, true, 'launch-invite');
+    const submittedGame = game;
+    const submittedTitle = custom.trim();
+    setLaunchNotice('');
+    const ok = await write('/api/invites', { game: submittedGame, title: submittedTitle }, true, 'launch-invite');
+    if (!ok || !mountedRef.current) return;
+    if (submittedGame === 'custom' && customRef.current.trim() === submittedTitle) {
+      onCustomChange('');
+    }
+    setLaunchNotice('已发车，正在通知队友');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  async function handleNudge(inv: Invite, member: Snapshot['members'][number]) {
+    if (busy || isNudgeCooling(member.id)) return;
+    const key = `nudge-${inv.id}-${member.id}`;
+    const ok = await write(`/api/invites/${inv.id}/nudge`, { recipient: member.id }, true, key);
+    if (!ok) return;
+    const expiresAtPerf = performance.now() + 60000;
+    if (onNudgeSent) {
+      onNudgeSent(member.id, expiresAtPerf);
+    }
+    if (mountedRef.current) {
+      if (!isControlledCooldown) {
+        setLocalNudgeCooldowns((prev) => ({ ...prev, [member.id]: expiresAtPerf }));
+      }
+      setNudgeNotice({ inviteId: inv.id, text: `已催促 ${member.nickname}` });
+    }
   }
 
   function renderTicket(inv: Invite) {
@@ -184,23 +294,18 @@ export function HomeView({
         </div>
 
         <div className={ticket.ticketBottom}>
-          <SeatRow
-            targetPlayers={3}
-            players={snap.members
-              .filter((m) => memberReply(inv, m.id) === 'ready')
-              .map((m) => ({ id: m.id, name: m.nickname, isMe: m.id === snap.me.id }))}
-          />
-
           <div className="replyList">
             {snap.members.map((m) => {
               const r = memberReply(inv, m.id);
               const eta = memberEta(inv, m.id);
               const label = eta !== null && ['5','10','30'].includes(r) ? (eta <= now ? '原预计 '+relativeTime(eta,now)+' 到，待本人确认' : '预计 '+relativeTime(eta,now)+' 到') : REPLY_LABELS[r] || r;
+              const isMe = m.id === snap.me.id;
               return (
                 <div key={m.id} className="replyMemberRow">
-                  <span className="replyMemberName">
-                    {m.nickname}
-                    {m.id === snap.me.id ? '（我）' : ''}
+                  <span className="replyMemberMeta">
+                    <AvatarDot name={m.nickname} seed={m.id} size="sm" isMe={isMe} />
+                    <span className="replyMemberName">{m.nickname}</span>
+                    {isMe && <span className="mePill">我</span>}
                   </span>
                   <span className={`replyPill replyPill_${r}`}>{label}</span>
                 </div>
@@ -219,18 +324,24 @@ export function HomeView({
                       <button
                         key={r}
                         type="button"
-                        disabled={busy}
+                        disabled={busy || (isSelected && (r === 'ready' || r === 'no'))}
                         className={`btnChip ${isSelected ? 'isSelected' : ''} ${
                           r === 'ready' ? 'btnChipReady' : ''
                         }`}
                         onClick={() => {
-                          const replyTime = snap.clientClock === undefined ? now : snap.now + performance.now() - snap.clientClock;
-                          if (['5','10','30'].includes(r) && replyTime+Number(r)*60000>=inv.expires_at) {
-                            setWaitWarning({id:inv.id,reply:r});
+                          const liveNow = getLiveNow();
+                          if (liveNow >= inv.expires_at) {
+                            setWaitWarning(null);
+                            setTick((tick) => tick + 1);
+                            return;
+                          }
+                          if (['5', '10', '30'].includes(r) && liveNow + Number(r) * 60000 >= inv.expires_at) {
+                            setTick((tick) => tick + 1);
+                            setWaitWarning({ id: inv.id, reply: r });
                             return;
                           }
                           setWaitWarning(null);
-                          void write(`/api/invites/${inv.id}/reply`, {reply:r,revision:inv.revision},true,key);
+                          void write(`/api/invites/${inv.id}/reply`, { reply: r, revision: inv.revision }, true, key);
                         }}
                       >
                         {busyKey === key ? '提交中…' : waiting && r==='ready' ? '我到了' : waiting && r==='5' ? '再等 5 分钟' : REPLY_LABELS[r]}
@@ -242,6 +353,11 @@ export function HomeView({
               {warning && <div className="stackForm">
                 <p role="alert" className="fieldError">这张车票会先到期</p>
                 <button type="button" className="btnGhostSm" disabled={busy} onClick={()=>{
+                  if (getLiveNow() >= inv.expires_at) {
+                    setWaitWarning(null);
+                    setTick((tick) => tick + 1);
+                    return;
+                  }
                   setWaitWarning(null);
                   void write(`/api/invites/${inv.id}/reply`,{reply:warning.reply,revision:inv.revision},true,`reply-${inv.id}-${warning.reply}`);
                 }}>仍然等待</button>
@@ -252,27 +368,29 @@ export function HomeView({
                 <div className="nudgeRow">
                   {nudgeTargets.map((m) => {
                     const key = `nudge-${inv.id}-${m.id}`;
+                    const cooling = isNudgeCooling(m.id);
                     return (
                       <button
                         key={m.id}
                         type="button"
                         className="btnGhostSm"
-                        disabled={busy}
-                        onClick={() =>
-                          void write(
-                            `/api/invites/${inv.id}/nudge`,
-                            { recipient: m.id },
-                            true,
-                            key,
-                          )
-                        }
+                        disabled={busy || cooling}
+                        aria-label={cooling ? `已催促 ${m.nickname}` : undefined}
+                        onClick={() => void handleNudge(inv, m)}
                       >
                         <BellRing size={14} aria-hidden="true" />
-                        <span>{busyKey === key ? '催促中…' : `催促 ${m.nickname}`}</span>
+                        <span>
+                          {busyKey === key ? '催促中…' : cooling ? '已催促' : `催促 ${m.nickname}`}
+                        </span>
                       </button>
                     );
                   })}
                 </div>
+              )}
+              {nudgeNotice?.inviteId === inv.id && (
+                <p role="status" className="inlineNotice">
+                  {nudgeNotice.text}
+                </p>
               )}
             </div>
           )}
@@ -289,6 +407,12 @@ export function HomeView({
 
   return (
     <>
+      {launchNotice && (
+        <p role="status" className="inlineNotice">
+          {launchNotice}
+        </p>
+      )}
+
       {activeInvites.length > 0 && (
         <div className="stackGroup" aria-label="进行中的约局车票">
           {activeInvites.map(renderTicket)}
@@ -310,30 +434,64 @@ export function HomeView({
         <div className="members">
           {snap.members.map((m) => {
             const online = Boolean(m.last_seen && now - m.last_seen < 90000);
-            const isMe = m.id===snap.me.id;
+            const isMe = m.id === snap.me.id;
             const until = m.available_until ?? 0;
             const available = until > now;
             return (
               <div key={m.id} className="memberItem">
-                <AvatarDot name={m.nickname} seed={m.id} isMe={m.id === snap.me.id} />
+                <AvatarDot name={m.nickname} seed={m.id} isMe={isMe} />
                 <div className="memberIdentity">
-                  <strong className="memberName">{isMe ? '我' : m.nickname}</strong>
+                  <span className="replyMemberMeta">
+                    <strong className="memberName">{m.nickname}</strong>
+                    {isMe && <span className="mePill">我</span>}
+                  </span>
                   <span className={`onlinePill ${online ? 'isOnline' : ''}`}><span className="statusDot" aria-hidden="true" />{online ? '近期在线' : '未近期活跃'}</span>
                 </div>
                 <span className={`availabilityStatus ${available ? 'isCallable' : ''}`}>{available ? '可喊到 '+relativeTime(until,now) : '未表态'}</span>
-                {isMe && m.availability_revision !== undefined && <div className="availabilityActions">
-                  <button type="button" className="btnGhostSm" disabled={busy} onClick={()=>setAvailabilityOpen(v=>!v)}>{available ? '延长' : '我现在可喊'}</button>
-                  {available && <button type="button" className="btnGhostSm" disabled={busy} onClick={()=>void availability('end')}>提前结束</button>}
-                </div>}
+                {isMe && m.availability_revision !== undefined && (
+                  <div className="availabilityActions">
+                    <button
+                      type="button"
+                      className="btnGhostSm"
+                      aria-expanded={availabilityOpen}
+                      disabled={busy}
+                      onClick={() => setAvailabilityOpen((v) => !v)}
+                    >
+                      {available ? '延长' : '我现在可喊'}
+                    </button>
+                    {available && (
+                      <button
+                        type="button"
+                        className="btnGhostSm"
+                        disabled={busy}
+                        onClick={() => void availability('end')}
+                      >
+                        提前结束
+                      </button>
+                    )}
+                  </div>
+                )}
+                {isMe && m.availability_revision !== undefined && availabilityOpen && (
+                  <div className="availabilityPanel">
+                    <div className="quickChipRow">
+                      <button type="button" className="btnChip" disabled={busy} onClick={() => void availability('1h')}>
+                        {myUntil > now ? '延长 1 小时' : '接下来 1 小时'}
+                      </button>
+                      <button type="button" className="btnChip" disabled={busy} onClick={() => void availability('2h')}>
+                        {myUntil > now ? '延长 2 小时' : '接下来 2 小时'}
+                      </button>
+                      {tonightDeadline(now) > Math.max(now, myUntil) && (
+                        <button type="button" className="btnChip" disabled={busy} onClick={() => void availability('tonight')}>
+                          到今晚 23:00
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
-        {availabilityOpen && <div className="quickChipRow">
-          <button type="button" className="btnChip" disabled={busy} onClick={()=>void availability('1h')}>{myUntil>now?'延长 1 小时':'接下来 1 小时'}</button>
-          <button type="button" className="btnChip" disabled={busy} onClick={()=>void availability('2h')}>{myUntil>now?'延长 2 小时':'接下来 2 小时'}</button>
-          {tonightDeadline(now)>Math.max(now,myUntil) && <button type="button" className="btnChip" disabled={busy} onClick={()=>void availability('tonight')}>到今晚 23:00</button>}
-        </div>}
         {availabilityRetry && <div role="alert" className="warning warningRow"><span>状态提交未确认，请重试</span><button type="button" className="btnGhostSm" disabled={busy} onClick={()=>void availability(availabilityRetry)}>重试</button></div>}
       </section>
 
@@ -346,14 +504,13 @@ export function HomeView({
           </span>
         </div>
 
-        <form className="stackForm" onSubmit={handleLaunch}>
-          <div className="gameGrid" role="radiogroup" aria-label="选择游戏">
+        <form className="stackForm" onSubmit={(e) => void handleLaunch(e)}>
+          <div className="gameGrid" role="group" aria-label="选择游戏">
             {(Object.keys(GAME_LABELS) as GameTag[]).map((g) => (
               <button
                 key={g}
                 type="button"
-                role="radio"
-                aria-checked={game === g}
+                aria-pressed={game === g}
                 className={`gameTile ${game === g ? 'isSelected' : ''}`}
                 onClick={() => onGameChange(g)}
               >
@@ -394,13 +551,6 @@ export function HomeView({
           </p>
         </form>
       </section>
-
-      {activeInvites.length === 0 && expiredInvites.length === 0 && (
-        <section className="paper emptyState">
-          <p className="emptyStateTitle">还没有约局车票</p>
-          <p className="helperText">选一个游戏点「立即启动」，通知队友马上集合。</p>
-        </section>
-      )}
 
       {expiredInvites.length > 0 && (
         <details className="disclosureCard">

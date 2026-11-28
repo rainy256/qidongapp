@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { ChevronDown, LogOut, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ChevronDown, Eye, EyeOff, KeyRound, LogOut, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { apiRequest } from './types';
 
@@ -16,6 +16,23 @@ type Account = {
   sessions: Device[];
 };
 
+const PASSPHRASE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+
+function generateRandomPassphrase(length = 24): string {
+  const limit = Math.floor(256 / PASSPHRASE_ALPHABET.length) * PASSPHRASE_ALPHABET.length;
+  const chars: string[] = [];
+  const buf = new Uint8Array(length * 2);
+  while (chars.length < length) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && chars.length < length; i++) {
+      if (buf[i] < limit) {
+        chars.push(PASSPHRASE_ALPHABET[buf[i] % PASSPHRASE_ALPHABET.length]);
+      }
+    }
+  }
+  return chars.join('');
+}
+
 export function AccountPanel({
   token,
   apiBase,
@@ -29,6 +46,11 @@ export function AccountPanel({
   const [current, setCurrent] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
+  const [showCurrent, setShowCurrent] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
+  const [pwdOpen, setPwdOpen] = useState(false);
+  const pwdInitRef = useRef(false);
   const [notice, setNotice] = useState('');
   const [noticeTone, setNoticeTone] = useState<'info' | 'error'>('info');
   const [busy, setBusy] = useState(false);
@@ -43,7 +65,13 @@ export function AccountPanel({
     let alive = true;
     apiRequest<Account>(apiBase, '/api/account', token)
       .then((x) => {
-        if (alive) setState(x);
+        if (alive) {
+          setState(x);
+          if (!pwdInitRef.current) {
+            pwdInitRef.current = true;
+            if (!x.passwordConfigured) setPwdOpen(true);
+          }
+        }
       })
       .catch(() => {
         if (alive) {
@@ -71,6 +99,15 @@ export function AccountPanel({
     return '';
   })();
 
+  function handleGeneratePassword() {
+    const generated = generateRandomPassphrase(24);
+    setPassword(generated);
+    setConfirm(generated);
+    setShowPassword(true);
+    setNoticeTone('info');
+    setNotice('已生成 24 位随机口令，请保存好后再提交。');
+  }
+
   async function executeSave() {
     if (!state || !valid || busy) return;
     setBusy(true);
@@ -83,6 +120,10 @@ export function AccountPanel({
       setCurrent('');
       setPassword('');
       setConfirm('');
+      setShowCurrent(false);
+      setShowPassword(false);
+      setShowConfirm(false);
+      setPwdOpen(false);
       setNoticeTone('info');
       setNotice('个人口令已保存，其他旧会话已失效。');
     } catch (e) {
@@ -149,10 +190,14 @@ export function AccountPanel({
           <p className="helperText">
             {state.passwordConfigured
               ? '已设置长期登录口令，可在多台设备登录同一身份。'
-              : '请先设置个人长期口令，再更换手机或浏览器。'}
+              : '请先设置个人长期口令，以便在多台设备登录同一身份。'}
           </p>
 
-          <details className="disclosureInner" open={!state.passwordConfigured}>
+          <details
+            className="disclosureInner"
+            open={pwdOpen}
+            onToggle={(e) => setPwdOpen(e.currentTarget.open)}
+          >
             <summary className="disclosureSummaryInner">
               <span>{state.passwordConfigured ? '修改个人口令' : '设置个人口令'}</span>
               <ChevronDown size={17} className="disclosureChevron" aria-hidden="true" />
@@ -160,41 +205,100 @@ export function AccountPanel({
 
             <form className="stackForm disclosureContentInner" onSubmit={handlePasswordSubmit}>
               {state.passwordConfigured && (
-                <label className="fieldGroup">
-                  <span className="fieldLabel">当前口令</span>
-                  <input
-                    className="fieldInput"
-                    type="password"
-                    autoComplete="current-password"
-                    value={current}
-                    onChange={(e) => setCurrent(e.target.value)}
-                  />
-                </label>
+                <div className="fieldGroup">
+                  <label className="fieldLabel" htmlFor="account-current-password">
+                    当前口令
+                  </label>
+                  <div className="passwordWrap">
+                    <input
+                      id="account-current-password"
+                      className="fieldInput passwordInput"
+                      type={showCurrent ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      value={current}
+                      onChange={(e) => setCurrent(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="passwordToggleBtn"
+                      aria-label={showCurrent ? '隐藏当前口令' : '显示当前口令'}
+                      aria-pressed={showCurrent}
+                      onClick={() => setShowCurrent((v) => !v)}
+                    >
+                      {showCurrent ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+                    </button>
+                  </div>
+                </div>
               )}
 
-              <label className="fieldGroup">
-                <span className="fieldLabel">新口令（至少 16 位，建议随机生成或长短语）</span>
-                <input
-                  className="fieldInput"
-                  type="password"
-                  autoComplete="new-password"
-                  maxLength={128}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-              </label>
+              <div className="fieldGroup">
+                <div className="cardHeaderRow">
+                  <label className="fieldLabel" htmlFor="account-new-password">
+                    新口令（至少 16 位）
+                  </label>
+                  <button
+                    type="button"
+                    className="btnGhostSm"
+                    disabled={busy}
+                    onClick={handleGeneratePassword}
+                  >
+                    <KeyRound size={14} aria-hidden="true" />
+                    <span>生成随机口令</span>
+                  </button>
+                </div>
+                <div className="passwordWrap">
+                  <input
+                    id="account-new-password"
+                    className="fieldInput passwordInput"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    maxLength={128}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="passwordToggleBtn"
+                    aria-label={showPassword ? '隐藏新口令' : '显示新口令'}
+                    aria-pressed={showPassword}
+                    onClick={() => setShowPassword((v) => !v)}
+                  >
+                    {showPassword ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+                  </button>
+                </div>
+              </div>
 
-              <label className="fieldGroup">
-                <span className="fieldLabel">确认新口令</span>
-                <input
-                  className="fieldInput"
-                  type="password"
-                  autoComplete="new-password"
-                  maxLength={128}
-                  value={confirm}
-                  onChange={(e) => setConfirm(e.target.value)}
-                />
-              </label>
+              <div className="fieldGroup">
+                <label className="fieldLabel" htmlFor="account-confirm-password">
+                  确认新口令
+                </label>
+                <div className="passwordWrap">
+                  <input
+                    id="account-confirm-password"
+                    className="fieldInput passwordInput"
+                    type={showConfirm ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    maxLength={128}
+                    value={confirm}
+                    onChange={(e) => setConfirm(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="passwordToggleBtn"
+                    aria-label={showConfirm ? '隐藏确认口令' : '显示确认口令'}
+                    aria-pressed={showConfirm}
+                    onClick={() => setShowConfirm((v) => !v)}
+                  >
+                    {showConfirm ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+                  </button>
+                </div>
+              </div>
 
               {passwordHint && <p className="fieldError">{passwordHint}</p>}
 
@@ -238,7 +342,7 @@ export function AccountPanel({
                       {isCurrent && <span className="badgeAccent">当前设备</span>}
                     </div>
                     <p className="helperText tabular">
-                      登录于 {new Date(d.created_at).toLocaleString('zh-CN')}
+                      登录于 {new Date(d.created_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}
                     </p>
                   </div>
                   <button

@@ -42,6 +42,9 @@
   --danger-bg: #fdecec;
   --danger-ink: #a62b36;
   --danger-border: #f0aeae;
+  --danger-solid: #b82e3a;
+  --danger-solid-hover: #9f2530;
+  --danger-ink-on-solid: #ffffff;
 
   /* Gummy Density Ramp (Warm Cream -> Sky-Periwinkle -> Blueberry) */
   --density-0: #f4ede4;
@@ -156,6 +159,9 @@
     --danger-bg: #3d1e24;
     --danger-ink: #ffb0b8;
     --danger-border: #7a3b45;
+    --danger-solid: #c93b47;
+    --danger-solid-hover: #b32d39;
+    --danger-ink-on-solid: #ffffff;
 
     --density-0: #332c3d;
     --density-1: #323966;
@@ -213,6 +219,9 @@
     --amber-bg: Canvas;
     --amber-ink: CanvasText;
     --amber-border: Highlight;
+    --danger-solid: Highlight;
+    --danger-solid-hover: Highlight;
+    --danger-ink-on-solid: HighlightText;
     --draft-bar: Highlight;
     --icon-violet-stroke: CanvasText;
     --icon-violet-fill: Canvas;

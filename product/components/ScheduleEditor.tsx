@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import {
   AlertSoftIcon,
   ArrowSoftIcon,
@@ -42,11 +42,13 @@ type ScheduleEditorProps = Readonly<{
   snapshot: RoomSnapshot;
   explicitlyUnavailable: boolean;
   earliestStart: Slot;
+  overrideDays?: readonly number[];
   isSaving: boolean;
   saveError: { message: string; isConflict: boolean } | null;
   onSave: (answer: Answer, revision: number, unavailable: boolean) => Promise<boolean>;
   onRefreshLatest: () => Promise<boolean>;
   onClearError: () => void;
+  onExitToHome?: () => void;
 }>;
 
 function buildDraftMap(nights: readonly Night[], picks: readonly Pick[]): Record<string, DraftSegment[]> {
@@ -103,12 +105,15 @@ export function ScheduleEditor({
   snapshot,
   explicitlyUnavailable,
   earliestStart,
+  overrideDays,
   isSaving,
   saveError,
   onSave,
   onRefreshLatest,
   onClearError,
+  onExitToHome,
 }: ScheduleEditorProps) {
+  const overrideDaySet = useMemo(() => new Set(overrideDays ?? []), [overrideDays]);
   const mySubmission = useMemo(
     () =>
       snapshot.viewer.memberId
@@ -135,17 +140,21 @@ export function ScheduleEditor({
   const [validationMsg, setValidationMsg] = useState<string | null>(null);
   const draftRevision = useRef<number | null>(null);
   const [confirmReload, setConfirmReload] = useState(false);
+  const [pendingDiscard, setPendingDiscard] = useState<'cancel' | 'home' | null>(null);
   const [reloading, setReloading] = useState(false);
 
   const [windowNotice, setWindowNotice] = useState('');
   const [reviewUnavailable, setReviewUnavailable] = useState(false);
   const [replacement, setReplacement] = useState<{ nightId: string; span: Span; revision: number } | null>(null);
   const previousWindow = useRef(snapshot.id);
+  const syncKey = `${snapshot.id}:${snapshot.viewer.memberId ?? 'guest'}:${snapshot.viewer.mineRevision}:${explicitlyUnavailable}`;
+  const lastSyncedKey = useRef<string>(syncKey);
 
   useEffect(() => {
     if (!visible) {
       setReplacement(null);
       setConfirmReload(false);
+      setPendingDiscard(null);
     }
   }, [visible]);
 
@@ -159,7 +168,8 @@ export function ScheduleEditor({
         setDraftByNight(previous => Object.fromEntries(snapshot.nights.map(n => [n.id, previous[n.id] ?? saved[n.id]])));
         setWindowNotice('七天日期已更新。已移出范围的日期已移除，其余日期的草稿已保留。');
         setReviewUnavailable(draftMode === 'unavailable');
-      } else {
+      } else if (rolled || syncKey !== lastSyncedKey.current) {
+        lastSyncedKey.current = syncKey;
         draftRevision.current = null;
         setDraftByNight(saved);
         setDraftMode(explicitlyUnavailable || mySubmission?.answer.kind === 'unavailable' ? 'unavailable' : 'available');
@@ -168,7 +178,7 @@ export function ScheduleEditor({
       }
       if (!snapshot.nights.some(n => n.id === activeNightId)) setActiveNightId(snapshot.nights[0]?.id ?? '');
     }
-  }, [snapshot, activeNightId, mySubmission, explicitlyUnavailable, isDirty, draftMode]);
+  }, [snapshot, activeNightId, mySubmission, explicitlyUnavailable, isDirty, draftMode, syncKey]);
 
   const activeNight =
     snapshot.nights.find((n) => n.id === activeNightId) ?? snapshot.nights[0] ?? null;
@@ -357,10 +367,14 @@ export function ScheduleEditor({
     setDraftMode((prev) => (prev === 'unavailable' ? 'available' : 'unavailable'));
   };
 
-  const cancelEditing = () => {
+  const cancelEditing = useCallback(() => {
     draftRevision.current = null;
+    lastSyncedKey.current = syncKey;
     setIsEditing(false);
     setIsDirty(false);
+    setWindowNotice('');
+    setReviewUnavailable(false);
+    setReplacement(null);
     setValidationMsg(null);
     onClearError();
     setDraftMode(explicitlyUnavailable || mySubmission?.answer.kind === 'unavailable' ? 'unavailable' : 'available');
@@ -370,7 +384,63 @@ export function ScheduleEditor({
         mySubmission?.answer.kind === 'available' ? mySubmission.answer.picks : [],
       ),
     );
+  }, [explicitlyUnavailable, mySubmission, onClearError, setIsDirty, snapshot.nights, syncKey]);
+
+  const SAVING_BACK_MSG = '正在保存日程，请稍候…';
+
+  const backStateRef = useRef({
+    visible,
+    isSaving,
+    reloading,
+    isDirty,
+    isEditing,
+    hasSubmission: Boolean(mySubmission),
+    cancelEditing,
+  });
+  backStateRef.current = {
+    visible,
+    isSaving,
+    reloading,
+    isDirty,
+    isEditing,
+    hasSubmission: Boolean(mySubmission),
+    cancelEditing,
   };
+
+  const interceptBack = visible && (isSaving || reloading || isDirty || (isEditing && Boolean(mySubmission)));
+  useEffect(() => {
+    if (!interceptBack) return;
+    const handleBack = (e: Event) => {
+      const current = backStateRef.current;
+      if (
+        !current.visible ||
+        (!current.isSaving &&
+          !current.reloading &&
+          !current.isDirty &&
+          !(current.isEditing && current.hasSubmission))
+      ) {
+        return;
+      }
+      e.preventDefault();
+      if (current.isSaving || current.reloading) {
+        setValidationMsg(SAVING_BACK_MSG);
+        return;
+      }
+      if (current.isDirty) {
+        setPendingDiscard(current.hasSubmission ? 'cancel' : 'home');
+      } else if (current.isEditing && current.hasSubmission) {
+        current.cancelEditing();
+      }
+    };
+    window.addEventListener('qidong:back', handleBack);
+    return () => window.removeEventListener('qidong:back', handleBack);
+  }, [interceptBack]);
+
+  useEffect(() => {
+    if (!isSaving && !reloading) {
+      setValidationMsg((prev) => (prev === SAVING_BACK_MSG ? null : prev));
+    }
+  }, [isSaving, reloading]);
 
   const handleSave = async () => {
     if (isSaving || reloading || reviewUnavailable) return;
@@ -396,6 +466,10 @@ export function ScheduleEditor({
     if (ok) {
       draftRevision.current = null;
       setIsDirty(false);
+      setPendingDiscard(null);
+      setWindowNotice('');
+      setReviewUnavailable(false);
+      setReplacement(null);
       setIsEditing(false);
       setValidationMsg(null);
     }
@@ -407,7 +481,12 @@ export function ScheduleEditor({
     try {
       if (await onRefreshLatest()) {
         draftRevision.current = null;
+        lastSyncedKey.current = '';
         setIsDirty(false);
+        setPendingDiscard(null);
+        setWindowNotice('');
+        setReviewUnavailable(false);
+        setReplacement(null);
         setValidationMsg(null);
         setConfirmReload(false);
         onClearError();
@@ -418,10 +497,11 @@ export function ScheduleEditor({
   const renderDayTabs = () => {
     if (!activeNight) return null;
     return (
-      <div className={styles.nightTabs} role="tablist" aria-label="选择日期">
+      <div className={styles.nightTabs} role="group" aria-label="选择日期">
         {snapshot.nights.map((night) => {
           const selected = night.id === activeNight.id;
           const peak = peakByNight.get(night.id) ?? 0;
+          const hasOverride = overrideDaySet.has(night.from);
           const hasPick = isEditing
             ? draftMode === 'available' &&
               (draftByNight[night.id] ?? []).some(
@@ -433,13 +513,17 @@ export function ScheduleEditor({
             <button
               key={night.id}
               type="button"
-              role="tab"
-              aria-selected={selected}
+              aria-pressed={selected}
               className={`${styles.nightTab} ${selected ? styles.nightTabActive : ''}`}
               onClick={() => setActiveNightId(night.id)}
             >
               <span className={`${styles.tabDate} tabular`}>
                 {formatNightShort(night.dateKey)}
+                {hasOverride && (
+                  <span className={styles.overrideTag} title="已单日调整" aria-label="已单日调整">
+                    改
+                  </span>
+                )}
                 {hasPick && <span className={styles.pickDot} aria-label="已选时段" />}
               </span>
               {peak > 0 && <span className={`${styles.tabPeak} tabular`}>{peak}人空</span>}
@@ -509,7 +593,19 @@ export function ScheduleEditor({
         <div className={styles.editorHeader}>
           <h2 className={styles.sectionTitle}>{mySubmission ? '编辑未来七天空闲' : '你这周什么时候能玩？'}</h2>
           {mySubmission && (
-            <button type="button" className={styles.textAction} onClick={cancelEditing}>
+            <button
+              type="button"
+              className={styles.textAction}
+              disabled={isSaving || reloading}
+              onClick={() => {
+                if (isSaving || reloading) return;
+                if (isDirty) {
+                  setPendingDiscard('cancel');
+                } else {
+                  cancelEditing();
+                }
+              }}
+            >
               取消
             </button>
           )}
@@ -681,6 +777,36 @@ export function ScheduleEditor({
         }}
       />
       <ConfirmDialog open={confirmReload} title="重新载入日程" body="将放弃尚未保存的草稿，并拉取其他设备的最新日程。" confirmLabel="拉取并重新编辑" tone="primary" busy={reloading} onCancel={() => setConfirmReload(false)} onConfirm={() => void reloadDraft()}/>
+      <ConfirmDialog
+        open={pendingDiscard !== null}
+        title="放弃未保存的日程修改？"
+        body="你刚编辑的空闲时段尚未保存，确定放弃并离开吗？"
+        confirmLabel="放弃修改"
+        cancelLabel="继续编辑"
+        tone="danger"
+        busy={isSaving || reloading}
+        onCancel={() => setPendingDiscard(null)}
+        onConfirm={() => {
+          if (isSaving || reloading) return;
+          const target = pendingDiscard;
+          setPendingDiscard(null);
+          if (target === 'cancel') {
+            cancelEditing();
+          } else if (target === 'home') {
+            draftRevision.current = null;
+            lastSyncedKey.current = syncKey;
+            setIsDirty(false);
+            setWindowNotice('');
+            setReviewUnavailable(false);
+            setReplacement(null);
+            setValidationMsg(null);
+            onClearError();
+            setDraftMode('available');
+            setDraftByNight(buildDraftMap(snapshot.nights, []));
+            onExitToHome?.();
+          }
+        }}
+      />
       <div className={`${styles.bottomDock} productDock`}>
         {feedback && (
           <div

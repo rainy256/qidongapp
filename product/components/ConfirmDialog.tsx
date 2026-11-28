@@ -24,6 +24,7 @@ export function ConfirmDialog({
   onConfirm,
 }: ConfirmDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const closingFromPropCountRef = useRef(0);
   const titleId = useId();
 
   useEffect(() => {
@@ -32,6 +33,7 @@ export function ConfirmDialog({
     if (open && !dialog.open) {
       dialog.showModal();
     } else if (!open && dialog.open) {
+      closingFromPropCountRef.current += 1;
       dialog.close();
     }
   }, [open]);
@@ -72,6 +74,16 @@ export function ConfirmDialog({
   const handleClose = () => {
     const dialog = dialogRef.current;
     if (dialog) dialog.returnValue = '';
+    if (dialog?.open) {
+      if (closingFromPropCountRef.current > 0) {
+        closingFromPropCountRef.current -= 1;
+      }
+      return;
+    }
+    if (closingFromPropCountRef.current > 0) {
+      closingFromPropCountRef.current -= 1;
+      return;
+    }
     onCancel();
   };
 
@@ -80,7 +92,7 @@ export function ConfirmDialog({
       ref={dialogRef}
       className="confirmDialog"
       aria-labelledby={titleId}
-      {...({ closedby: 'any' } as Record<string, string>)}
+      {...({ closedby: busy ? 'none' : 'any' } as Record<string, string>)}
       onClose={handleClose}
       onCancel={(e) => {
         if (busy) e.preventDefault();
@@ -96,7 +108,9 @@ export function ConfirmDialog({
             type="button"
             className="btnSecondary"
             disabled={busy}
-            onClick={handleClose}
+            onClick={() => {
+              if (!busy) onCancel();
+            }}
             autoFocus
           >
             {cancelLabel}

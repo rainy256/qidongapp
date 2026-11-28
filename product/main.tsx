@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from '@capacitor/app';
 import { Network } from '@capacitor/network';
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import { Bell, Calendar, Home, RefreshCw, User } from 'lucide-react';
+import { Bell, Calendar, Eye, EyeOff, Home, RefreshCw, User, X } from 'lucide-react';
 import { AvatarDot } from '../src/original/components/AvatarChip';
 import { HeroSquadIllustration } from '../src/original/components/GameArtwork';
 import { mergeSpans, recommend } from '../src/original/domain/recommend';
@@ -32,6 +32,7 @@ import {
   apiRequest,
   formatErrorMessage,
   type Page,
+  type ReadTarget,
   type Snapshot,
   scheduleFields,
   type ReservationDraft,
@@ -53,12 +54,19 @@ const NAV_TABS: { id: Page; label: string }[] = [
   { id: 'me', label: '我的' },
 ];
 
+const MEMBER_ROLE_LABELS: Record<string, string> = {
+  m1: '成员一',
+  m2: '成员二',
+  m3: '成员三',
+};
+
 function AppMain() {
   const [token, setToken] = useState<string | null>(null);
   const [bootRetry, setBootRetry] = useState(0);
   const [bootFailed, setBootFailed] = useState(false);
   const [initial, setInitial] = useState(true);
   const [activation, setActivation] = useState('');
+  const [showActivation, setShowActivation] = useState(false);
   const [activationMember, setActivationMember] = useState('m1');
   const [error, setError] = useState('');
   const [syncError, setSyncError] = useState<{ detail: string; failures: number } | null>(null);
@@ -72,15 +80,18 @@ function AppMain() {
   const [game, setGame] = useState<GameTag>('apex');
   const [custom, setCustom] = useState('');
   const [nickname, setNickname] = useState('');
+  const [nickDirty, setNickDirty] = useState(false);
   const [nickNotice, setNickNotice] = useState('');
   const [focusInvite, setFocusInvite] = useState<string | null>(null);
   const [inviteLoading, setInviteLoading] = useState(false);
+  const [inviteNeedsFreshSnap, setInviteNeedsFreshSnap] = useState(false);
   const [inviteNotice, setInviteNotice] = useState('');
   const launchSequence = useRef(0);
   const [focusReservation, setFocusReservation] = useState<string | null>(null);
   const [reservationDraft, setReservationDraft] = useState<ReservationDraft | null>(null);
   const [reservationNotice, setReservationNotice] = useState('');
   const [saveError, setSaveError] = useState<{ message: string; isConflict: boolean } | null>(null);
+  const [nudgeCooldowns, setNudgeCooldowns] = useState<Record<string, number>>({});
 
   const requestSerial = useRef(0); // session generation, not polling generation
   const measurement = useRef<NetworkMeasurement | null>(null);
@@ -88,10 +99,139 @@ function AppMain() {
   const refreshGate = useRef(createRefreshGate());
   const refreshLoop = useRef<ReturnType<typeof createRefreshLoop> | null>(null);
   const session = useRef<string | null>(null);
+  const confirmedReadsRef = useRef<{
+    generation: number;
+    messages: Map<string, number>;
+    reservationMessages: Map<string, number>;
+  }>({
+    generation: 0,
+    messages: new Map(),
+    reservationMessages: new Map(),
+  });
+  const pendingReadRetriesRef = useRef<{
+    generation: number;
+    items: Map<string, ReadTarget>;
+  }>({
+    generation: 0,
+    items: new Map(),
+  });
+  const inFlightReadRetriesRef = useRef<Set<string>>(new Set());
+  const pendingExternalLaunchRef = useRef<ReturnType<typeof parseNativeLaunch>>(null);
+  const focusInviteRef = useRef<string | null>(focusInvite);
   const pending = useRef<{ key: string; id: string } | null>(null);
   const pendingSchedule = useRef<{ key: string; id: string } | null>(null);
   const actionLock = useRef(false);
   const lastServerNickname = useRef<string>('');
+  const pageRef = useRef<Page>(page);
+  const tokenRef = useRef<string | null>(token);
+
+  const advanceSessionGeneration = useCallback(() => {
+    const nextGeneration = ++requestSerial.current;
+    confirmedReadsRef.current = {
+      generation: nextGeneration,
+      messages: new Map(),
+      reservationMessages: new Map(),
+    };
+    pendingReadRetriesRef.current = {
+      generation: nextGeneration,
+      items: new Map(),
+    };
+    inFlightReadRetriesRef.current.clear();
+    return nextGeneration;
+  }, []);
+
+  const recordConfirmedRead = useCallback((generation: number, target: ReadTarget, readAt: number) => {
+    if (confirmedReadsRef.current.generation !== generation) {
+      confirmedReadsRef.current = {
+        generation,
+        messages: new Map(),
+        reservationMessages: new Map(),
+      };
+    }
+    const bucket =
+      target.path === '/api/messages/read'
+        ? confirmedReadsRef.current.messages
+        : confirmedReadsRef.current.reservationMessages;
+    bucket.set(target.id, readAt);
+    if (pendingReadRetriesRef.current.generation === generation) {
+      pendingReadRetriesRef.current.items.delete(`${target.path}:${target.id}`);
+    }
+  }, []);
+
+  const flushPendingReadRetries = useCallback(
+    (generation: number, writeSession: string) => {
+      if (!writeSession || generation !== requestSerial.current || writeSession !== session.current) return;
+      const queue = pendingReadRetriesRef.current;
+      if (queue.generation !== generation || queue.items.size === 0) return;
+      const targets: Array<[string, ReadTarget]> = [];
+      for (const [key, target] of queue.items) {
+        const flightKey = `${generation}:${key}`;
+        if (!inFlightReadRetriesRef.current.has(flightKey)) {
+          inFlightReadRetriesRef.current.add(flightKey);
+          targets.push([flightKey, target]);
+        }
+      }
+      if (targets.length === 0) return;
+      void (async () => {
+        for (let i = 0; i < targets.length; i += 4) {
+          if (generation !== requestSerial.current || writeSession !== session.current) {
+            for (let j = i; j < targets.length; j++) {
+              inFlightReadRetriesRef.current.delete(targets[j][0]);
+            }
+            return;
+          }
+          const batch = targets.slice(i, i + 4);
+          await Promise.allSettled(
+            batch.map(([flightKey, target]) =>
+              apiRequest(apiBase, target.path, writeSession, { id: target.id })
+                .then(() => {
+                  if (generation !== requestSerial.current || writeSession !== session.current) return;
+                  recordConfirmedRead(generation, target, Date.now());
+                  setSnap((old) => old && applyConfirmedWrite(old, target.path, { id: target.id }, {}));
+                })
+                .finally(() => {
+                  inFlightReadRetriesRef.current.delete(flightKey);
+                }),
+            ),
+          );
+        }
+      })();
+    },
+    [recordConfirmedRead],
+  );
+
+  const resetNavigationFocus = useCallback(() => {
+    ++launchSequence.current;
+    pendingExternalLaunchRef.current = null;
+    focusInviteRef.current = null;
+    setInviteLoading(false);
+    setInviteNotice('');
+    setInviteNeedsFreshSnap(false);
+    setFocusInvite(null);
+    setFocusReservation(null);
+    setReservationNotice('');
+  }, []);
+
+  const exitToHome = useCallback(() => {
+    resetNavigationFocus();
+    setPage('home');
+  }, [resetNavigationFocus]);
+
+  const handleNudgeSent = useCallback((memberId: string, expiresAtPerf: number) => {
+    setNudgeCooldowns((prev) => ({ ...prev, [memberId]: expiresAtPerf }));
+  }, []);
+
+  useEffect(() => {
+    pageRef.current = page;
+  }, [page]);
+
+  useEffect(() => {
+    tokenRef.current = token;
+  }, [token]);
+
+  useEffect(() => {
+    focusInviteRef.current = focusInvite;
+  }, [focusInvite]);
 
   useEffect(() => {
     let gone = false;
@@ -127,11 +267,18 @@ function AppMain() {
     const run = measurement.current;
     const started = performance.now();
     let backup = false;
+    const startedLaunchSeq = launchSequence.current;
+    let requestStartedAt = started;
     try {
-      const data = await readSquadState(apiBase, t, signal, () => { backup = true; });
+      const data = await readSquadState(
+        apiBase,
+        t,
+        signal,
+        () => { backup = true; },
+        (startedAt) => { requestStartedAt = startedAt; },
+      );
       if (signal.aborted || id !== requestSerial.current || session.current !== t) return false;
       if (run && measurement.current === run) run.finish('read', started, true, backup);
-      const receivedAt = performance.now();
       setSnap(old => {
         const members = data.members.map(m => {
           const previous = old?.me.id === data.me.id && old.members.find(x => x.id === m.id);
@@ -142,15 +289,48 @@ function AppMain() {
           }
           return m;
         });
-        return {...data, members, clientClock: receivedAt};
+        const confirmedReads = confirmedReadsRef.current.generation === id ? confirmedReadsRef.current : null;
+        const pendingRetries = pendingReadRetriesRef.current.generation === id ? pendingReadRetriesRef.current.items : null;
+        const messages = data.messages.map((m) => {
+          if (m.read_at) {
+            confirmedReads?.messages.delete(m.id);
+            pendingRetries?.delete(`/api/messages/read:${m.id}`);
+            return m;
+          }
+          const confirmed = confirmedReads?.messages.get(m.id);
+          return confirmed ? { ...m, read_at: confirmed } : m;
+        });
+        const reservationMessages = data.reservationMessages.map((m) => {
+          if (m.read_at) {
+            confirmedReads?.reservationMessages.delete(m.id);
+            pendingRetries?.delete(`/api/reservation-messages/read:${m.id}`);
+            return m;
+          }
+          const confirmed = confirmedReads?.reservationMessages.get(m.id);
+          return confirmed ? { ...m, read_at: confirmed } : m;
+        });
+        return {...data, members, messages, reservationMessages, clientClock: requestStartedAt};
       });
       setSyncError(null);
+      if (startedLaunchSeq === launchSequence.current) {
+        setInviteNeedsFreshSnap(false);
+        if (
+          pendingExternalLaunchRef.current?.kind === 'page' &&
+          pageRef.current === pendingExternalLaunchRef.current.page
+        ) {
+          pendingExternalLaunchRef.current = null;
+        }
+      }
+      flushPendingReadRetries(id, t);
       return true;
     } catch (e) {
       if (signal.aborted || id !== requestSerial.current || session.current !== t) return false;
       if (run && measurement.current === run) run.finish('read', started, false, backup, e);
       if (e instanceof ApiError && e.status === 401) {
-        requestSerial.current++;
+        const preservedLaunch =
+          pendingExternalLaunchRef.current ??
+          (focusInviteRef.current ? { kind: 'invite' as const, id: focusInviteRef.current } : null);
+        advanceSessionGeneration();
         session.current = null;
         setToken(null);
         setSnap(null);
@@ -159,7 +339,11 @@ function AppMain() {
         setScheduleDirty(false);
         setSaveError(null);
         setNickname('');
+        setNickDirty(false);
         lastServerNickname.current = '';
+        setNudgeCooldowns({});
+        resetNavigationFocus();
+        pendingExternalLaunchRef.current = preservedLaunch;
         if (Capacitor.isNativePlatform()) {
           void SecureSession.clear().catch(() => {});
         }
@@ -171,7 +355,7 @@ function AppMain() {
       return false;
     }
     }, afterCurrent);
-  }, []);
+  }, [advanceSessionGeneration, flushPendingReadRetries, resetNavigationFocus]);
 
   async function manualRefresh() {
     setManualRefreshPending(true);
@@ -179,34 +363,56 @@ function AppMain() {
     try { await refresh(); } finally { setManualRefreshPending(false); }
   }
 
-  const receive = useCallback(
-    (raw: string) => {
-      const launch = parseNativeLaunch(raw);
-      if (!launch) return;
+  const applyLaunch = useCallback(
+    (launch: NonNullable<ReturnType<typeof parseNativeLaunch>>) => {
       const sequence = ++launchSequence.current;
+      pendingExternalLaunchRef.current = launch;
       setFocusReservation(null);
       setReservationNotice('');
       setInviteNotice('');
       if (launch.kind === 'invite') {
         setInviteLoading(true);
+        setInviteNeedsFreshSnap(true);
+        focusInviteRef.current = launch.id;
         setFocusInvite(launch.id);
         setPage('home');
         // A newly received notification can refer to a ticket not yet in the current snapshot.
-        void refresh(true).finally(() => {
-          if (launchSequence.current === sequence) setInviteLoading(false);
+        void refresh(true).then((ok) => {
+          if (launchSequence.current !== sequence) return;
+          if (ok) setInviteNeedsFreshSnap(false);
+          setInviteLoading(false);
         });
       } else {
         setInviteLoading(false);
+        setInviteNeedsFreshSnap(false);
+        focusInviteRef.current = null;
         setFocusInvite(null);
         setPage(launch.page);
-        void refresh();
+        void refresh().then((ok) => {
+          if (ok && launchSequence.current === sequence && pendingExternalLaunchRef.current === launch) {
+            pendingExternalLaunchRef.current = null;
+          }
+        });
       }
     },
     [refresh],
   );
 
+  const receive = useCallback(
+    (raw: string) => {
+      const launch = parseNativeLaunch(raw);
+      if (!launch) return;
+      applyLaunch(launch);
+    },
+    [applyLaunch],
+  );
+
   useEffect(() => {
     const wake = () => {
+      const currentSession = session.current;
+      if (currentSession) {
+        flushPendingReadRetries(requestSerial.current, currentSession);
+      }
       const loop = refreshLoop.current;
       if (loop) loop.wake();
       else void refresh(true);
@@ -230,6 +436,24 @@ function AppMain() {
       else offline();
     });
     const b = App.addListener('appUrlOpen', (e) => receive(e.url));
+    const back = App.addListener('backButton', () => {
+      const openDialog = document.querySelector<HTMLDialogElement>('dialog[open]');
+      if (openDialog) {
+        const cancelEvent = new Event('cancel', { cancelable: true });
+        if (openDialog.dispatchEvent(cancelEvent)) {
+          openDialog.close();
+        }
+        return;
+      }
+      const backEvent = new CustomEvent('qidong:back', { cancelable: true });
+      window.dispatchEvent(backEvent);
+      if (backEvent.defaultPrevented) return;
+      if (tokenRef.current && pageRef.current !== 'home') {
+        exitToHome();
+        return;
+      }
+      void App.minimizeApp().catch(() => {});
+    });
     window.addEventListener('online', online);
     window.addEventListener('offline', offline);
     App.getLaunchUrl()
@@ -241,11 +465,12 @@ function AppMain() {
       void a.then((x) => x.remove()).catch(() => {});
       void network.then((x) => x.remove()).catch(() => {});
       void b.then((x) => x.remove()).catch(() => {});
+      void back.then((x) => x.remove()).catch(() => {});
       window.removeEventListener('online', online);
       window.removeEventListener('offline', offline);
       document.removeEventListener('visibilitychange', v);
     };
-  }, [receive, refresh]);
+  }, [exitToHome, flushPendingReadRetries, receive, refresh]);
 
   const waiting = snap?.invites.some((i) => i.status === 'pending') ?? false;
   useEffect(() => {
@@ -268,6 +493,7 @@ function AppMain() {
     if (serverNick && serverNick !== lastServerNickname.current) {
       lastServerNickname.current = serverNick;
       setNickname(serverNick);
+      setNickDirty(false);
     }
   }, [snap?.me.nickname]);
 
@@ -278,19 +504,56 @@ function AppMain() {
   }, [page]);
 
   useEffect(() => {
+    const entries = Object.entries(nudgeCooldowns);
+    if (entries.length === 0) return;
+    const now = performance.now();
+    let earliest = Infinity;
+    for (const [, expiresAt] of entries) {
+      if (expiresAt < earliest) earliest = expiresAt;
+    }
+    const delay = Math.max(0, Math.ceil(earliest - now)) + 20;
+    const timer = window.setTimeout(() => {
+      const current = performance.now();
+      setNudgeCooldowns((prev) => {
+        let changed = false;
+        const next: Record<string, number> = {};
+        for (const [id, expiresAt] of Object.entries(prev)) {
+          if (expiresAt > current) {
+            next[id] = expiresAt;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [nudgeCooldowns]);
+
+  useEffect(() => {
     if (!snap || !focusInvite || page !== 'home' || inviteLoading) return;
     const el = document.getElementById(`invite-${focusInvite}`);
     if (el) {
       const disclosure = el.closest('details');
       if (disclosure) disclosure.open = true;
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      focusInviteRef.current = null;
+      setFocusInvite(null);
+      setInviteNeedsFreshSnap(false);
+      if (pendingExternalLaunchRef.current?.kind === 'invite' && pendingExternalLaunchRef.current.id === focusInvite) {
+        pendingExternalLaunchRef.current = null;
+      }
     } else {
-      if (syncError) return; // retry on the next successful snapshot instead of discarding the deep link
+      if (syncError || inviteNeedsFreshSnap) return; // wait until a fresh snapshot succeeds before declaring missing
       setInviteNotice('这张车票已过期或不在当前列表中。');
       window.scrollTo({ top: 0, behavior: 'auto' });
+      focusInviteRef.current = null;
+      setFocusInvite(null);
+      if (pendingExternalLaunchRef.current?.kind === 'invite' && pendingExternalLaunchRef.current.id === focusInvite) {
+        pendingExternalLaunchRef.current = null;
+      }
     }
-    setFocusInvite(null);
-  }, [focusInvite, page, snap, inviteLoading, syncError]);
+  }, [focusInvite, page, snap, inviteLoading, syncError, inviteNeedsFreshSnap]);
 
   useEffect(() => {
     if (!snap || !focusReservation || page !== 'schedule') return;
@@ -324,10 +587,15 @@ function AppMain() {
       if (Capacitor.isNativePlatform()) {
         await SecureSession.set({ token: next });
       }
-      requestSerial.current++;
+      advanceSessionGeneration();
+      setNudgeCooldowns({});
       session.current = next;
       setToken(next);
       setActivation('');
+      setShowActivation(false);
+      if (pendingExternalLaunchRef.current) {
+        applyLaunch(pendingExternalLaunchRef.current);
+      }
     } catch (err) {
       setError(
         err instanceof ApiError && err.code === 'invalid_login'
@@ -403,6 +671,67 @@ function AppMain() {
     },
     [refresh],
   );
+
+  const handleMarkRead = useCallback((target: ReadTarget) => {
+    const writeSession = session.current;
+    const generation = requestSerial.current;
+    if (!writeSession) return;
+    void apiRequest(apiBase, target.path, writeSession, { id: target.id })
+      .then(() => {
+        if (generation !== requestSerial.current || writeSession !== session.current) return;
+        recordConfirmedRead(generation, target, Date.now());
+        setSnap((old) => old && applyConfirmedWrite(old, target.path, { id: target.id }, {}));
+      })
+      .catch(() => {
+        if (generation !== requestSerial.current || writeSession !== session.current) return;
+        const confirmedBucket =
+          confirmedReadsRef.current.generation === generation
+            ? target.path === '/api/messages/read'
+              ? confirmedReadsRef.current.messages
+              : confirmedReadsRef.current.reservationMessages
+            : null;
+        if (confirmedBucket?.has(target.id)) return;
+        if (pendingReadRetriesRef.current.generation !== generation) {
+          pendingReadRetriesRef.current = { generation, items: new Map() };
+        }
+        pendingReadRetriesRef.current.items.set(`${target.path}:${target.id}`, target);
+      });
+  }, [recordConfirmedRead]);
+
+  const handleMarkAllRead = useCallback(async (targets: readonly ReadTarget[]) => {
+    const writeSession = session.current;
+    const generation = requestSerial.current;
+    if (!writeSession || targets.length === 0) return;
+    const succeeded: ReadTarget[] = [];
+    for (let i = 0; i < targets.length; i += 4) {
+      if (generation !== requestSerial.current || writeSession !== session.current) return;
+      const batch = targets.slice(i, i + 4);
+      const settled = await Promise.allSettled(
+        batch.map(async (target) => {
+          await apiRequest(apiBase, target.path, writeSession, { id: target.id });
+          return target;
+        }),
+      );
+      if (generation !== requestSerial.current || writeSession !== session.current) return;
+      const batchOk = settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+      if (batchOk.length > 0) {
+        succeeded.push(...batchOk);
+        const readAt = Date.now();
+        for (const target of batchOk) {
+          recordConfirmedRead(generation, target, readAt);
+        }
+        setSnap((old) =>
+          batchOk.reduce<Snapshot | null>(
+            (acc, target) => (acc ? applyConfirmedWrite(acc, target.path, { id: target.id }, {}) : acc),
+            old,
+          ),
+        );
+      }
+    }
+    if (succeeded.length < targets.length && generation === requestSerial.current && writeSession === session.current) {
+      setError('部分消息未能标记已读，请稍后重试。');
+    }
+  }, [recordConfirmedRead]);
 
   const scheduleSnap = useMemo<RoomSnapshot | null>(() => {
     if (!snap) return null;
@@ -486,7 +815,10 @@ function AppMain() {
     if (busy || !trimmed) return;
     setNickNotice('');
     const ok = await write('/api/profile', { nickname: trimmed }, false, 'save-nickname');
-    if (ok) setNickNotice('昵称已更新');
+    if (ok) {
+      setNickDirty(false);
+      setNickNotice('昵称已更新');
+    }
   }
 
   if (initial) {
@@ -555,6 +887,7 @@ function AppMain() {
                   onClick={() => {
                     setActivationMember(id);
                     setActivation('');
+                    setShowActivation(false);
                     setError('');
                   }}
                 >
@@ -567,17 +900,28 @@ function AppMain() {
               <label className="fieldLabel" htmlFor="activation-code">
                 个人登录口令
               </label>
-              <input
-                id="activation-code"
-                className="fieldInput"
-                type="password"
-                autoComplete="current-password"
-                autoCapitalize="none"
-                spellCheck={false}
-                placeholder="输入个人口令或首次激活码"
-                value={activation}
-                onChange={(e) => setActivation(e.target.value)}
-              />
+              <div className="passwordWrap">
+                <input
+                  id="activation-code"
+                  className="fieldInput passwordInput"
+                  type={showActivation ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="输入个人口令或首次激活码"
+                  value={activation}
+                  onChange={(e) => setActivation(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="passwordToggleBtn"
+                  aria-label={showActivation ? '隐藏口令' : '显示口令'}
+                  aria-pressed={showActivation}
+                  onClick={() => setShowActivation((v) => !v)}
+                >
+                  {showActivation ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+                </button>
+              </div>
             </div>
 
             <button
@@ -617,30 +961,45 @@ function AppMain() {
 
   return (
     <main className="appShell">
-      <header className="appHeader">
-        <div className="appHeaderBrand">
-          <h1 className="brandTitleSm">启动！</h1>
-          <span className="headerPill">固定三人 · {snap?.me.nickname || '同步中'}</span>
-        </div>
-        <button
-          type="button"
-          className="btnIconGhost"
-          aria-label={manualRefreshPending ? '刷新中' : '刷新数据'}
-          disabled={manualRefreshPending}
-          onClick={() => void manualRefresh()}
-        >
-          <RefreshCw size={16} className={manualRefreshPending ? 'refreshPending' : undefined} aria-hidden="true" />
-        </button>
-      </header>
-
-      {(error || showSyncWarning) && (
-        <div role="alert" className="warning warningRow">
-          <span>{error || (snap ? `正在重连，显示上次同步的数据。${syncError?.detail}` : `首次同步未完成。${syncError?.detail}`)}</span>
-          <button type="button" className="btnGhostSm" disabled={manualRefreshPending} onClick={() => void manualRefresh()}>
-            {manualRefreshPending ? '刷新中…' : '刷新'}
+      <div className="appTopStack">
+        <header className="appHeader">
+          <div className="appHeaderBrand">
+            <h1 className="brandTitleSm">启动！</h1>
+            <span className="headerPill">固定三人 · {snap?.me.nickname || '同步中'}</span>
+          </div>
+          <button
+            type="button"
+            className="btnIconGhost"
+            aria-label={manualRefreshPending ? '刷新中' : '刷新数据'}
+            aria-busy={manualRefreshPending || undefined}
+            disabled={manualRefreshPending}
+            onClick={() => void manualRefresh()}
+          >
+            <RefreshCw size={16} className={manualRefreshPending ? 'iconSpin' : undefined} aria-hidden="true" />
           </button>
-        </div>
-      )}
+        </header>
+
+        {(error || showSyncWarning) && (
+          <div role="alert" className="warning warningRow floatingAlert">
+            <span>{error || (snap ? `正在重连，显示上次同步的数据。${syncError?.detail}` : `首次同步未完成。${syncError?.detail}`)}</span>
+            <div className="actionRow">
+              <button type="button" className="btnGhostSm" disabled={manualRefreshPending} onClick={() => void manualRefresh()}>
+                {manualRefreshPending ? '刷新中…' : '刷新'}
+              </button>
+              {error && (
+                <button
+                  type="button"
+                  className="alertDismissBtn"
+                  aria-label="关闭提示"
+                  onClick={() => setError('')}
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
 
       {syncError && snap && !showSyncWarning && page !== 'home' && (
         <p className="helperText" role="status">正在重连，当前显示上次同步的数据。</p>
@@ -668,10 +1027,11 @@ function AppMain() {
               onGameChange={setGame}
               onCustomChange={setCustom}
               candidates={candidates}
+              nudgeCooldowns={nudgeCooldowns}
+              onNudgeSent={handleNudgeSent}
               onRebook={(draft) => {
+                resetNavigationFocus();
                 setReservationDraft(draft);
-                setFocusReservation(null);
-                setReservationNotice('');
                 setPage('schedule');
               }}
               write={write}
@@ -720,12 +1080,14 @@ function AppMain() {
               setIsDirty={setScheduleDirty}
               snapshot={scheduleSnap}
               explicitlyUnavailable={snap.members.find((m) => m.id === snap.me.id)?.scheduleStatus === 'unavailable'}
+              overrideDays={snap.members.find((m) => m.id === snap.me.id)?.overrideDays}
               earliestStart={Math.ceil(snap.now / 1800000)}
               isSaving={busy && busyKey === 'save-schedule'}
               saveError={saveError}
               onSave={saveSchedule}
               onRefreshLatest={refresh}
               onClearError={() => setSaveError(null)}
+              onExitToHome={exitToHome}
             />
           )}
           {page === 'schedule' && (
@@ -760,19 +1122,27 @@ function AppMain() {
             <MessagesView
               snap={snap}
               write={write}
+              onMarkRead={handleMarkRead}
+              onMarkAllRead={handleMarkAllRead}
               onJumpInvite={(inviteId) => {
                 ++launchSequence.current;
+                pendingExternalLaunchRef.current = null;
                 setInviteLoading(false);
+                setInviteNeedsFreshSnap(false);
                 setInviteNotice('');
                 setFocusReservation(null);
                 setReservationNotice('');
+                focusInviteRef.current = inviteId;
                 setFocusInvite(inviteId);
                 setPage('home');
               }}
               onJumpReservation={(reservationId) => {
                 ++launchSequence.current;
+                pendingExternalLaunchRef.current = null;
                 setInviteLoading(false);
+                setInviteNeedsFreshSnap(false);
                 setInviteNotice('');
+                focusInviteRef.current = null;
                 setFocusInvite(null);
                 setReservationNotice('');
                 setFocusReservation(reservationId);
@@ -789,7 +1159,7 @@ function AppMain() {
                   <div>
                     <h2 className="sectionHeading">{snap.me.nickname}</h2>
                     <p className="helperText">
-                      固定成员：{snap.me.id} · Android 客户端
+                      固定成员：{MEMBER_ROLE_LABELS[snap.me.id] ?? snap.me.id} · Android 客户端
                     </p>
                   </div>
                 </div>
@@ -808,8 +1178,10 @@ function AppMain() {
                         placeholder="输入你的昵称"
                         onChange={(e) => {
                           setNickname(e.target.value);
+                          setNickDirty(true);
                           setNickNotice('');
                         }}
+                        onBlur={() => setNickDirty(true)}
                       />
                       <button
                         type="submit"
@@ -819,7 +1191,7 @@ function AppMain() {
                         {busyKey === 'save-nickname' ? '保存中…' : '保存'}
                       </button>
                     </div>
-                    {!nickname.trim() && <p className="fieldError">昵称不能为空。</p>}
+                    {nickDirty && !nickname.trim() && <p className="fieldError">昵称不能为空。</p>}
                     {nickNotice && (
                       <p role="status" className="statusBanner">
                         {nickNotice}
@@ -838,7 +1210,7 @@ function AppMain() {
                     if (next) await SecureSession.set({ token: next });
                     else await SecureSession.clear();
                   }
-                  requestSerial.current++;
+                  advanceSessionGeneration();
                   session.current = next;
                   setToken(next);
                   if (!next) {
@@ -848,10 +1220,10 @@ function AppMain() {
                     setScheduleDirty(false);
                     setSaveError(null);
                     setNickname('');
+                    setNickDirty(false);
                     lastServerNickname.current = '';
-                    setFocusInvite(null);
-                    setFocusReservation(null);
-                    setReservationNotice('');
+                    setNudgeCooldowns({});
+                    resetNavigationFocus();
                     setPage('home');
                     setError('');
                     setSyncError(null);
@@ -884,12 +1256,7 @@ function AppMain() {
               className="bottomNavBtn"
               aria-current={isCurrent ? 'page' : undefined}
               onClick={() => {
-                ++launchSequence.current;
-                setInviteLoading(false);
-                setInviteNotice('');
-                setFocusInvite(null);
-                setFocusReservation(null);
-                setReservationNotice('');
+                resetNavigationFocus();
                 setPage(tab.id);
               }}
             >

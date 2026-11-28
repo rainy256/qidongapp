@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Bell, CalendarCheck2, Check, ChevronDown, Download, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Bell, CalendarCheck2, Check, ChevronDown, Download, Eye, EyeOff, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { formatNightShort, formatSlotInNight, slotToShanghaiParts } from '../src/original/domain/time';
 import type { Candidate, GameTag } from '../src/original/domain/types';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -44,66 +44,108 @@ const SPT_REGEX = /^SPT_[A-Za-z0-9_-]{16,128}$/;
 export function PushSettings({ token, apiBase }: { token: string; apiBase: string }) {
   const [state, setState] = useState<PushState | null>(null);
   const [spt, setSpt] = useState('');
+  const [showSpt, setShowSpt] = useState(false);
   const [quietStart, setStart] = useState('');
   const [quietEnd, setEnd] = useState('');
   const [notice, setNotice] = useState('');
   const [noticeTone, setNoticeTone] = useState<'info' | 'error'>('info');
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [unbindDialogOpen, setUnbindDialogOpen] = useState(false);
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    let alive = true;
-    apiRequest<PushState>(apiBase, '/api/push', token)
-      .then((s: PushState) => {
-        if (alive) {
-          setState(s);
-          setStart(formatMinute(s.quietStart));
-          setEnd(formatMinute(s.quietEnd));
-        }
-      })
-      .catch(() => {
-        if (alive) {
-          setNoticeTone('error');
-          setNotice('读取推送设置失败');
-        }
-      });
-    return () => {
-      alive = false;
-    };
+  const loadPush = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const ctl = new AbortController();
+    loadAbortRef.current = ctl;
+    const seq = ++loadSeqRef.current;
+    setLoading(true);
+    setNotice('');
+    try {
+      const s = await apiRequest<PushState>(apiBase, '/api/push', token, undefined, ctl.signal);
+      if (ctl.signal.aborted || loadSeqRef.current !== seq) return;
+      setState(s);
+      setStart(formatMinute(s.quietStart));
+      setEnd(formatMinute(s.quietEnd));
+      setLoadFailed(false);
+    } catch {
+      if (ctl.signal.aborted || loadSeqRef.current !== seq) return;
+      setLoadFailed(true);
+      setNoticeTone('error');
+      setNotice('读取推送设置失败');
+    } finally {
+      if (loadAbortRef.current === ctl) {
+        loadAbortRef.current = null;
+        setLoading(false);
+      }
+    }
   }, [token, apiBase]);
 
   useEffect(() => {
-    if (busy || !state?.test || !['queued', 'sending'].includes(state.test.status)) return;
+    setLoadFailed(false);
+    void loadPush();
+    return () => {
+      loadSeqRef.current += 1;
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
+    };
+  }, [loadPush]);
+
+  useEffect(() => {
+    if (busy || loading || !state?.test || !['queued', 'sending'].includes(state.test.status)) return;
     const ctl = new AbortController();
     let timer = setTimeout(poll, 3000);
     async function poll() {
+      const seq = loadSeqRef.current;
       try {
         if (!document.hidden) {
           const latest = await apiRequest<PushState>(apiBase, '/api/push', token, undefined, ctl.signal);
-          if (!ctl.signal.aborted) setState(latest);
+          if (!ctl.signal.aborted && seq === loadSeqRef.current) setState(latest);
         }
       } catch { /* Retry a pending delivery on the next poll. */ }
       if (!ctl.signal.aborted) timer = setTimeout(poll, 3000);
     }
     return () => { ctl.abort(); clearTimeout(timer); };
-  }, [state?.test?.id, state?.test?.status, token, apiBase, busy]);
+  }, [state?.test?.id, state?.test?.status, token, apiBase, busy, loading]);
 
-  async function action(path: string, body: object, success: string) {
-    if (busy) return;
+  async function action(
+    path: string,
+    body: { spt?: string; id?: string; quietStart?: number | null; quietEnd?: number | null },
+    success: string,
+  ) {
+    if (busy || loading || !state) return;
+    loadSeqRef.current += 1;
     setBusy(true);
     setNotice('');
     try {
       const result = await apiRequest<{bound?: boolean; id?: string}>(apiBase, path, token, body);
+      loadSeqRef.current += 1;
       setState(old => {
         if (!old) return old;
         if (typeof result.bound === 'boolean') return {...old, bound: result.bound};
         if (result.id && path === '/api/push/test') return {...old, test: {id: result.id, status: 'queued'}};
         if (old.test && path === '/api/push/confirm') return {...old, test: {...old.test, status: 'confirmed'}};
+        if (path === '/api/push/preferences') {
+          return {
+            ...old,
+            quietStart: body.quietStart ?? null,
+            quietEnd: body.quietEnd ?? null,
+          };
+        }
         return old;
       });
+      if (path === '/api/push/preferences') {
+        setStart(formatMinute(body.quietStart ?? null));
+        setEnd(formatMinute(body.quietEnd ?? null));
+      }
       setNoticeTone('info');
       setNotice(success);
-      if (path.endsWith('/bind')) setSpt('');
+      if (path.endsWith('/bind')) {
+        setSpt('');
+        setShowSpt(false);
+      }
     } catch (e) {
       setNoticeTone('error');
       setNotice(
@@ -121,12 +163,46 @@ export function PushSettings({ token, apiBase }: { token: string; apiBase: strin
   const trimmedSpt = spt.trim();
   const sptValid = SPT_REGEX.test(trimmedSpt);
   const quietSame = Boolean(quietStart && quietEnd && quietStart === quietEnd);
+  const quietEnabled = state !== null && state.quietStart !== null && state.quietEnd !== null;
 
   function handleBindSubmit(e: FormEvent) {
     e.preventDefault();
-    if (busy || !state?.keyConfigured || !sptValid) return;
+    if (busy || loading || !state?.keyConfigured || !sptValid) return;
     void action('/api/push/bind', { spt: trimmedSpt }, '绑定已保存');
   }
+
+  const sptField = (
+    <div className="fieldGroup">
+      <label className="fieldLabel" htmlFor="push-spt-input">
+        个人 SPT 凭证
+      </label>
+      <div className="passwordWrap">
+        <input
+          id="push-spt-input"
+          className="fieldInput passwordInput"
+          type={showSpt ? 'text' : 'password'}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          placeholder="粘贴以 SPT_ 开头的个人凭证"
+          value={spt}
+          onChange={(e) => setSpt(e.target.value)}
+        />
+        <button
+          type="button"
+          className="passwordToggleBtn"
+          aria-label={showSpt ? '隐藏 SPT 凭证' : '显示 SPT 凭证'}
+          aria-pressed={showSpt}
+          onClick={() => setShowSpt((v) => !v)}
+        >
+          {showSpt ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+        </button>
+      </div>
+      {trimmedSpt.length > 0 && !sptValid && (
+        <p className="fieldError">SPT 格式不正确：需以 SPT_ 开头，后接 16–128 位字母、数字、下划线或连字符。</p>
+      )}
+    </div>
+  );
 
   return (
     <section className="paper">
@@ -145,60 +221,91 @@ export function PushSettings({ token, apiBase }: { token: string; apiBase: strin
           ? state.bound
             ? '推送凭证已加密保存（出于安全原因不回显）。'
             : '绑定个人 WxPusher SPT 后，队友发车、催促或预约前 10 分钟会收到提醒。'
-          : '正在读取推送配置…'}
+          : loadFailed && !loading
+            ? '推送配置读取失败，请检查网络后重试。'
+            : '正在读取推送配置…'}
       </p>
+
+      {!state && loadFailed && (
+        <div className="actionRow">
+          <button
+            type="button"
+            className="btnGhostSm"
+            disabled={loading}
+            onClick={() => void loadPush()}
+          >
+            <RefreshCw size={14} className={loading ? 'iconSpin' : undefined} aria-hidden="true" />
+            <span>{loading ? '加载中…' : '重新加载配置'}</span>
+          </button>
+        </div>
+      )}
 
       {state && !state.keyConfigured && (
         <p className="warning">正式服务尚未配置加密密钥，暂不能绑定。</p>
       )}
 
-      <form className="stackForm" onSubmit={handleBindSubmit}>
-        <div className="fieldGroup">
-          <label className="fieldLabel" htmlFor="push-spt-input">
-            个人 SPT 凭证
-          </label>
-          <input
-            id="push-spt-input"
-            className="fieldInput"
-            type="password"
-            autoComplete="off"
-            placeholder="粘贴以 SPT_ 开头的个人凭证"
-            value={spt}
-            onChange={(e) => setSpt(e.target.value)}
-          />
-          {trimmedSpt.length > 0 && !sptValid && (
-            <p className="fieldError">SPT 格式不正确：需以 SPT_ 开头，后接 16–128 位字母/数字/下划线。</p>
-          )}
-        </div>
-
-        <div className="actionRow">
-          <button
-            type="submit"
-            className="btnPrimary"
-            disabled={busy || !state?.keyConfigured || !sptValid}
-          >
-            {state?.bound ? '更换 SPT' : '绑定 SPT'}
-          </button>
-          <button
-            type="button"
-            className="btnSecondary"
-            disabled={busy || !state?.bound}
-            onClick={() => void action('/api/push/test', {}, '测试任务已排队，等待接口受理')}
-          >
-            发送测试通知
-          </button>
-          {state?.bound && (
+      {state?.bound ? (
+        <>
+          <div className="actionRow">
+            <button
+              type="button"
+              className="btnSecondary"
+              disabled={busy || loading}
+              onClick={() => void action('/api/push/test', {}, '测试任务已排队，等待接口受理')}
+            >
+              发送测试通知
+            </button>
             <button
               type="button"
               className="btnDangerOutline"
-              disabled={busy}
+              disabled={busy || loading}
               onClick={() => setUnbindDialogOpen(true)}
             >
               解除绑定
             </button>
-          )}
-        </div>
-      </form>
+          </div>
+
+          <details className="disclosureInner">
+            <summary className="disclosureSummaryInner">
+              <span>更换 SPT 凭证</span>
+              <ChevronDown size={17} className="disclosureChevron" aria-hidden="true" />
+            </summary>
+            <form className="stackForm disclosureContentInner" onSubmit={handleBindSubmit}>
+              {sptField}
+              <div className="actionRow">
+                <button
+                  type="submit"
+                  className="btnPrimary"
+                  disabled={busy || loading || !state.keyConfigured || !sptValid}
+                >
+                  更换 SPT
+                </button>
+              </div>
+            </form>
+          </details>
+        </>
+      ) : (
+        <form className="stackForm" onSubmit={handleBindSubmit}>
+          {sptField}
+          <div className="actionRow">
+            <button
+              type="submit"
+              className="btnPrimary"
+              disabled={busy || loading || !state?.keyConfigured || !sptValid}
+            >
+              绑定 SPT
+            </button>
+            <button
+              type="button"
+              className="btnSecondary"
+              disabled={busy || loading || !state?.bound}
+              onClick={() => void action('/api/push/test', {}, '测试任务已排队，等待接口受理')}
+            >
+              发送测试通知
+            </button>
+          </div>
+        </form>
+      )}
 
       {state?.test && (
         <div className="subCard">
@@ -208,7 +315,7 @@ export function PushSettings({ token, apiBase }: { token: string; apiBase: strin
             <button
               type="button"
               className="btnPrimary"
-              disabled={busy}
+              disabled={busy || loading}
               onClick={() => void action('/api/push/confirm', { id: state.test!.id }, '已记录实际收到')}
             >
               <Check size={15} aria-hidden="true" />
@@ -221,13 +328,23 @@ export function PushSettings({ token, apiBase }: { token: string; apiBase: strin
       <div className="sectionDivider" />
 
       <div className="stackForm">
-        <h3 className="subHeading">免打扰时段（北京时间）</h3>
+        <div className="cardHeaderRow">
+          <h3 className="subHeading">免打扰时段（北京时间）</h3>
+          {state && (
+            <span className={quietEnabled ? 'badgeSuccess tabular' : 'badgeSoft'}>
+              {quietEnabled
+                ? `已开启 ${formatMinute(state.quietStart)}–${formatMinute(state.quietEnd)}`
+                : '未开启'}
+            </span>
+          )}
+        </div>
         <div className="twoColGrid">
           <label className="fieldGroup">
             <span className="fieldLabel">开始时间</span>
             <input
               className="fieldInput tabular"
               type="time"
+              disabled={busy || loading || !state}
               value={quietStart}
               onChange={(e) => setStart(e.target.value)}
             />
@@ -237,6 +354,7 @@ export function PushSettings({ token, apiBase }: { token: string; apiBase: strin
             <input
               className="fieldInput tabular"
               type="time"
+              disabled={busy || loading || !state}
               value={quietEnd}
               onChange={(e) => setEnd(e.target.value)}
             />
@@ -247,7 +365,7 @@ export function PushSettings({ token, apiBase }: { token: string; apiBase: strin
           <button
             type="button"
             className="btnSecondary"
-            disabled={busy || !quietStart || !quietEnd || quietSame}
+            disabled={busy || loading || !state || !quietStart || !quietEnd || quietSame}
             onClick={() =>
               void action(
                 '/api/push/preferences',
@@ -261,16 +379,14 @@ export function PushSettings({ token, apiBase }: { token: string; apiBase: strin
           <button
             type="button"
             className="btnGhost"
-            disabled={busy}
-            onClick={() => {
-              setStart('');
-              setEnd('');
+            disabled={busy || loading || !state || !quietEnabled}
+            onClick={() =>
               void action(
                 '/api/push/preferences',
                 { quietStart: null, quietEnd: null },
                 '免打扰已关闭',
-              );
-            }}
+              )
+            }
           >
             关闭免打扰
           </button>
@@ -288,7 +404,7 @@ export function PushSettings({ token, apiBase }: { token: string; apiBase: strin
         title="解除 WxPusher 通知绑定？"
         body="解除后你将不再收到发车、催促及预约提醒推送，后续可随时重新绑定 SPT。"
         confirmLabel="确认解除绑定"
-        busy={busy}
+        busy={busy || loading}
         onCancel={() => setUnbindDialogOpen(false)}
         onConfirm={() => {
           setUnbindDialogOpen(false);
@@ -490,15 +606,14 @@ export function ReservationPanel({
 
         <div className="fieldGroup">
           <span className="fieldLabel">选择日期</span>
-          <div className="pillTabs" role="tablist" aria-label="预约日期">
+          <div className="pillTabs" role="group" aria-label="预约日期">
             {dayGroups.map((d) => {
               const active = selectedDay?.dateKey === d.dateKey;
               return (
                 <button
                   key={d.dateKey}
                   type="button"
-                  role="tab"
-                  aria-selected={active}
+                  aria-pressed={active}
                   className={`pillTab tabular ${active ? 'isSelected' : ''}`}
                   onClick={() => setFrom(d.slots[0])}
                 >
@@ -549,7 +664,7 @@ export function ReservationPanel({
             改选 {formatSlotStamp(nextFreeStart)}
           </button>}
         </div>}
-        {!staleStart && conflict && <div className="stackForm"><p role="alert" className="fieldError">这个时间已有预约</p><button type="button" className="btnGhostSm" onClick={() => { const el=document.getElementById('reservation-'+conflict.id); el?.focus({preventScroll:true}); el?.scrollIntoView({behavior:'smooth',block:'start'}); }}>查看该预约</button></div>}
+        {!staleStart && conflict && <div className="stackForm"><p role="alert" className="fieldError">这个时间已有预约</p><button type="button" className="btnGhostSm" onClick={() => { const el=document.getElementById('reservation-'+conflict.id); el?.focus({preventScroll:true}); el?.scrollIntoView?.({behavior:'smooth',block:'start'}); }}>查看该预约</button></div>}
         {conflictNotice && !conflict && <p role="status" className="helperText">提交未成功，请检查顶部提示，或改选其他时段后重试。</p>}
         {exceedsRange && <p className="fieldError">结束时间超出了未来 7 天范围，请缩短时长或提前开始时间。</p>}
 
@@ -623,6 +738,11 @@ export function ReservationPanel({
                         setEdit(r);
                         setFrom(r.from_slot);
                         setDuration(r.to_slot - r.from_slot);
+                        setConflictNotice(false);
+                        document.getElementById('reservation-form')?.scrollIntoView?.({
+                          behavior: 'smooth',
+                          block: 'start',
+                        });
                       }}
                     >
                       改期
@@ -738,7 +858,7 @@ export function WeeklyTemplate({
       </div>
       <p className="helperText">按周自动填充未来七天；单日临时修改优先于模板。</p>
 
-      {conflict && <p className="warning">模板版本已在其他设备更新，请先放弃本地草稿再重新编辑。</p>}
+      {conflict && <p className="warning">日程或模板版本已更新（可能因刚保存上方单日日程或其他设备修改），请先放弃本地草稿再重新编辑。</p>}
 
       <details className="disclosureInner">
         <summary className="disclosureSummaryInner">
@@ -747,16 +867,16 @@ export function WeeklyTemplate({
         </summary>
 
         <div className="stackForm disclosureContentInner">
-          <div className="pillTabs" role="tablist" aria-label="选择星期">
+          <div className="pillTabs" role="group" aria-label="选择星期">
             {ORDERED_DAYS.map((day) => {
               const count = draft.filter((x) => x.day === day).length;
+              const active = activeDay === day;
               return (
                 <button
                   key={day}
                   type="button"
-                  role="tab"
-                  aria-selected={activeDay === day}
-                  className={`pillTab ${activeDay === day ? 'isSelected' : ''}`}
+                  aria-pressed={active}
+                  className={`pillTab ${active ? 'isSelected' : ''}`}
                   onClick={() => setActiveDay(day)}
                 >
                   <span>{DAY_LABELS[day]}</span>
@@ -766,7 +886,7 @@ export function WeeklyTemplate({
             })}
           </div>
 
-          <div className="subCard stackForm">
+          <div className="templateDayBox stackForm">
             <div className="cardHeaderRow">
               <strong className="subCardTitle">{DAY_LABELS[activeDay]}固定空闲</strong>
               <button
@@ -787,46 +907,53 @@ export function WeeklyTemplate({
             {activeDaySpans.length === 0 ? (
               <p className="helperText">{DAY_LABELS[activeDay]}暂未配置固定空闲时段。</p>
             ) : (
-              activeDaySpans.map(({ span, idx }) => (
-                <div key={idx} className="templateSpanRow">
-                  <select
-                    aria-label={`${DAY_LABELS[activeDay]}开始时间`}
-                    className="fieldSelect tabular"
-                    value={span.from}
-                    onChange={(e) => editSpan(idx, 'from', Number(e.target.value))}
-                  >
-                    {Array.from({ length: 48 }, (_, n) => (
-                      <option key={n} value={n}>
-                        {formatTemplateClock(n)}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="rangeDash" aria-hidden="true">
-                    至
-                  </span>
-                  <select
-                    aria-label={`${DAY_LABELS[activeDay]}结束时间`}
-                    className="fieldSelect tabular"
-                    value={span.to}
-                    onChange={(e) => editSpan(idx, 'to', Number(e.target.value))}
-                  >
-                    {Array.from({ length: 48 }, (_, n) => (
-                      <option key={n + 1} value={n + 1}>
-                        {formatTemplateClock(n + 1)}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    className="btnIconDanger"
-                    aria-label="删除该时段"
-                    onClick={() => {
-                      setDirty(true);
-                      setDraft((a) => a.filter((_, j) => j !== idx));
-                    }}
-                  >
-                    <Trash2 size={15} aria-hidden="true" />
-                  </button>
+              activeDaySpans.map(({ span, idx }, pos) => (
+                <div key={idx} className="templateSpanCard">
+                  <div className="templateSpanHead">
+                    <span className="fieldHint">时段 {pos + 1}</span>
+                    <button
+                      type="button"
+                      className="btnGhostSm"
+                      aria-label="删除该时段"
+                      onClick={() => {
+                        setDirty(true);
+                        setNotice('');
+                        setDraft((a) => a.filter((_, j) => j !== idx));
+                      }}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                      <span>删除</span>
+                    </button>
+                  </div>
+                  <div className="templateSpanRow">
+                    <select
+                      aria-label={`${DAY_LABELS[activeDay]}开始时间`}
+                      className="fieldSelect tabular"
+                      value={span.from}
+                      onChange={(e) => editSpan(idx, 'from', Number(e.target.value))}
+                    >
+                      {Array.from({ length: 48 }, (_, n) => (
+                        <option key={n} value={n}>
+                          {formatTemplateClock(n)}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="rangeDash" aria-hidden="true">
+                      至
+                    </span>
+                    <select
+                      aria-label={`${DAY_LABELS[activeDay]}结束时间`}
+                      className="fieldSelect tabular"
+                      value={span.to}
+                      onChange={(e) => editSpan(idx, 'to', Number(e.target.value))}
+                    >
+                      {Array.from({ length: 48 }, (_, n) => (
+                        <option key={n + 1} value={n + 1}>
+                          {formatTemplateClock(n + 1)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               ))
             )}
@@ -880,7 +1007,7 @@ export function WeeklyTemplate({
                   )
                 }
               >
-                {formatSlotStamp(day).split(' ')[0]} 恢复模板
+                {formatNightShort(slotToShanghaiParts(day).dateKey)} 恢复模板
               </button>
             ))}
           </div>

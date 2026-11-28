@@ -1,10 +1,40 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { DensityBar } from '../../src/original/components/DensityBar';
 import type { SlotDensityCell } from '../../src/original/domain/recommend';
 import { formatDuration, formatSlotInNight, formatSpanInNight, slotToShanghaiParts } from '../../src/original/domain/time';
 import type { Candidate, Night, Slot, Span } from '../../src/original/domain/types';
 import { cellsPerRow, chunkCells, overlapWindows, tickIndices } from './overlap-layout.mjs';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+function readInnerTrackWidth(container: HTMLElement): number | null {
+  const rowEl =
+    container.querySelector<HTMLElement>('.overlapCard .overlapRowBlock') ??
+    container.querySelector<HTMLElement>('.overlapRowBlock');
+  if (rowEl && rowEl.clientWidth > 0) return rowEl.clientWidth;
+
+  const segEl =
+    container.querySelector<HTMLElement>('.overlapCard .overlapSegment') ??
+    container.querySelector<HTMLElement>('.overlapSegment');
+  if (segEl && segEl.clientWidth > 0) {
+    const cs = window.getComputedStyle(segEl);
+    const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+    const inner = Math.floor(segEl.clientWidth - padX);
+    if (inner > 0) return inner;
+  }
+
+  const cardEl = container.querySelector<HTMLElement>('.overlapCard');
+  if (cardEl && cardEl.clientWidth > 0) {
+    const cs = window.getComputedStyle(cardEl);
+    const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+    const segChrome = window.innerWidth < 480 ? 14 : 16;
+    const inner = Math.floor(cardEl.clientWidth - padX - segChrome);
+    if (inner > 0) return inner;
+  }
+
+  return null;
+}
 
 type Props = Readonly<{
   night: Night; cells: readonly SlotDensityCell[]; earliestStart: Slot;
@@ -15,13 +45,34 @@ type Props = Readonly<{
 export function OverlapTimeline({ night, cells, earliestStart, draftSpans, showMyTrack,
   hasUnsavedDraft = false, targetPlayers, durationSlots, bestCandidate }: Props) {
   const root = useRef<HTMLDivElement>(null);
+  const [measured, setMeasured] = useState(false);
   const [width, setWidth] = useState(0);
+  const [measuredTrackWidth, setMeasuredTrackWidth] = useState<number | null>(null);
+  const [canHover, setCanHover] = useState(() =>
+    typeof window !== 'undefined' ? Boolean(window.matchMedia?.('(hover: hover)').matches) : false,
+  );
   const [selected, setSelected] = useState<Slot | null>(null);
   const [expanded, setExpanded] = useState(false);
+
   useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(hover: hover)');
+    const update = () => setCanHover(mq.matches);
+    update();
+    mq.addEventListener?.('change', update);
+    return () => mq.removeEventListener?.('change', update);
+  }, []);
+
+  useIsomorphicLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    const measure = () => setWidth(el.clientWidth);
+    const measure = () => {
+      const nextWidth = el.clientWidth;
+      setWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+      const nextTrack = readInnerTrackWidth(el);
+      setMeasuredTrackWidth((prev) => (prev === nextTrack ? prev : nextTrack));
+      setMeasured(true);
+    };
     measure();
     if (typeof ResizeObserver !== 'undefined') {
       const observer = new ResizeObserver(measure);
@@ -31,37 +82,83 @@ export function OverlapTimeline({ night, cells, earliestStart, draftSpans, showM
     window.addEventListener('resize', measure);
     return () => window.removeEventListener('resize', measure);
   }, []);
+
   useEffect(() => { setSelected(null); setExpanded(false); }, [night.id]);
   const { windows, overlapCount, future } = useMemo(() => overlapWindows(cells, earliestStart), [cells, earliestStart]);
-  const trackWidth = Math.max(70, (width || 320) - 46);
+  const wide = width >= 560 && canHover;
+
+  useIsomorphicLayoutEffect(() => {
+    if (!measured || wide) return;
+    const el = root.current;
+    if (!el) return;
+    const nextTrack = readInnerTrackWidth(el);
+    if (nextTrack !== null) {
+      setMeasuredTrackWidth((prev) => (prev === nextTrack ? prev : nextTrack));
+    }
+  }, [measured, wide, width, windows.length, expanded, night.id]);
+
+  const fallbackInset = width > 0 && width < 440 ? 32 : 38;
+  const trackWidth = Math.max(70, measuredTrackWidth ?? ((width || 320) - fallbackInset));
   const maxPerRow = cellsPerRow(trackWidth);
-  
-  const wide = width >= 460;
+  const fullThreshold = Math.max(1, targetPlayers);
 
   function renderRows(list: readonly SlotDensityCell[]) {
     return chunkCells(list, maxPerRow).map(row => {
       const first = row[0].slot, end = row[row.length - 1].slot + 1;
       const picked = row.find(c => c.slot === selected);
       const midnightIndex = row.findIndex(c => { const t = slotToShanghaiParts(c.slot); return t.hour === 0 && t.minute === 0; });
+      const levels = row.map(c => Math.min(3, Math.max(0, c.count)));
+      const peakCenters = new Set<number>();
+      let runStart = -1;
+      for (let i = 0; i <= row.length; i++) {
+        const isFullCell =
+          i < row.length &&
+          row[i].count >= fullThreshold &&
+          (runStart < 0 || row[i].slot === row[i - 1].slot + 1);
+        if (isFullCell) {
+          if (runStart < 0) runStart = i;
+        } else {
+          if (runStart >= 0) {
+            peakCenters.add(Math.floor((runStart + (i - 1)) / 2));
+            runStart = -1;
+          }
+          if (i < row.length && row[i].count >= fullThreshold) {
+            runStart = i;
+          }
+        }
+      }
       return <div key={first} className="overlapRowBlock">
         <div className="overlapRowMeta tabular">
           <span>{formatSlotInNight(first, night.dateKey)}</span>
           <span>{formatSlotInNight(end, night.dateKey)}</span>
         </div>
         <div className="overlapGrid" style={{ gridTemplateColumns: `repeat(${row.length}, minmax(0, 1fr))` }}>
-          {row.map(cell => {
-            const level = Math.min(3, Math.max(0, cell.count));
-            const full = cell.count >= targetPlayers;
+          {row.map((cell, idx) => {
+            const level = levels[idx];
+            const joinLeft = idx > 0 && row[idx - 1].slot + 1 === cell.slot && levels[idx - 1] === level;
+            const joinRight = idx < row.length - 1 && row[idx + 1].slot === cell.slot + 1 && levels[idx + 1] === level;
+            const full = cell.count >= fullThreshold;
+            const isPeakCenter = peakCenters.has(idx);
             const mine = showMyTrack && draftSpans.some(s => cell.slot >= s.from && cell.slot < s.to);
             const parts = slotToShanghaiParts(cell.slot);
             const midnight = parts.hour === 0 && parts.minute === 0;
+            const cellClass = [
+              'overlapCell',
+              `overlapLevel_${level}`,
+              full ? 'isFullOverlap' : '',
+              isPeakCenter ? 'isPeakCenter' : '',
+              joinLeft ? 'joinLeft' : '',
+              joinRight ? 'joinRight' : '',
+              mine ? 'isMineSlot' : '',
+              midnight ? 'isMidnightSlot' : '',
+            ].filter(Boolean).join(' ');
             return <button type="button" key={cell.slot}
-              className={`overlapCell overlapLevel_${level}${full ? ' isFullOverlap' : ''}${mine ? ' isMineSlot' : ''}${midnight ? ' isMidnightSlot' : ''}`}
-              style={{ '--twinkle-delay': `${(cell.slot % 11) * .17}s` } as CSSProperties}
+              className={cellClass}
+              style={isPeakCenter ? ({ '--twinkle-delay': `${(cell.slot % 11) * .17}s` } as CSSProperties) : undefined}
               aria-label={`${formatSlotInNight(cell.slot, night.dateKey)} 至 ${formatSlotInNight(cell.slot + 1, night.dateKey)}，${cell.count}人空闲${cell.memberNames.length ? '：'+cell.memberNames.join('、') : ''}`}
               aria-pressed={selected === cell.slot} onClick={() => setSelected(v => v === cell.slot ? null : cell.slot)}>
-              {full && <span className="overlapShimmer" aria-hidden="true"/>}
-              {full && <span className="twinkleStar" aria-hidden="true">✦</span>}
+              {isPeakCenter && <span className="overlapShimmer" aria-hidden="true"/>}
+              {isPeakCenter && <span className="twinkleStar" aria-hidden="true">✦</span>}
               <span className="overlapCellCount tabular">{cell.count}</span>
             </button>;
           })}
@@ -76,10 +173,10 @@ export function OverlapTimeline({ night, cells, earliestStart, draftSpans, showM
     });
   }
 
-  // A genuinely wide card uses the unmodified desktop component. Narrow cards
-  // (including a split-screen tablet) always use the mobile layout.
+  // Only wide hover-capable desktop layouts use DensityBar; phones, foldables,
+  // and touch tablets always get the tappable OverlapTimeline that filters past slots.
   return <div className="adaptiveTimeline" ref={root}>
-    {wide ? <DensityBar night={night} cells={cells} draftSpans={draftSpans}
+    {!measured ? null : wide ? <DensityBar night={night} cells={cells} earliestStart={earliestStart} draftSpans={draftSpans}
       showMyTrack={showMyTrack} hasUnsavedDraft={hasUnsavedDraft} targetPlayers={targetPlayers}
       durationSlots={durationSlots} bestCandidate={bestCandidate}/> : <div className="mobileTimelineWrap">
       <div className="overlapCard">

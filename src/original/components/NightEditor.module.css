@@ -9,6 +9,12 @@
   box-shadow: var(--card-shadow);
 }
 
+@media (max-width: 479px) {
+  .card {
+    padding: 0.9375rem 0.875rem;
+  }
+}
+
 .editorHeader,
 .closedHeader,
 .summaryRow {
@@ -183,6 +189,23 @@
   box-shadow: 0 0 0 2px rgb(224 126 184 / 0.22);
 }
 
+.overrideTag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.25rem;
+  min-width: 1rem;
+  height: 1rem;
+  border-radius: var(--radius-pill);
+  background-color: var(--amber-bg);
+  border: 1px solid var(--amber-border);
+  color: var(--amber-ink);
+  font-size: 0.625rem;
+  font-weight: 750;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
 .quickJoinRow {
   display: flex;
   flex-wrap: wrap;
@@ -306,7 +329,7 @@
 }
 
 .select:focus {
-  outline: none;
+  outline: 2px solid transparent;
 }
 
 .segMetaRow {

@@ -97,6 +97,11 @@ export type Snapshot = {
 
 export type Page = 'home' | 'schedule' | 'messages' | 'me';
 
+export type ReadTarget = {
+  path: '/api/messages/read' | '/api/reservation-messages/read';
+  id: string;
+};
+
 export type WriteFn = (
   path: string,
   input: object,
@@ -188,6 +193,9 @@ export async function apiRequest<T>(
 export function formatErrorMessage(e: unknown): string {
   if (e instanceof ApiError) {
     if (e.code === 'reservation_conflict') return '这个时间已有预约，请查看已有预约或改选其他时段';
+    if (e.code === 'rate_limited_or_expired') return '刚刚已催促过或邀请已过期，请 1 分钟后再试';
+    if (e.code === 'availability_conflict') return '可喊状态已在另一设备更新，已为你刷新';
+    if (e.code === 'revision_conflict_or_unavailable') return '预约状态已更新或已失效，请刷新后重试';
     if (e.status === 409) return '数据已更新或邀请已过期，请刷新后重试';
     if (e.status === 401) return '身份凭证无效，请联系管理员';
     if (e.status === 429) return '操作过于频繁，请稍后重试';

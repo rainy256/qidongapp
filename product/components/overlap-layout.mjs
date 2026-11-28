@@ -29,8 +29,8 @@ export function overlapWindows(cells, earliestStart) {
   })) };
 }
 export function cellsPerRow(width) {
-  // 24px minimum tile width, 3px gap, 12-slot cap.
-  return Math.max(1, Math.min(12, Math.floor((Math.max(0, width) + 3) / 27)));
+  // 24px minimum tile width, 2px gap, 12-slot cap.
+  return Math.max(1, Math.min(12, Math.floor((Math.max(0, width) + 2) / 26)));
 }
 export function chunkCells(cells, max) {
   const rows = [];
