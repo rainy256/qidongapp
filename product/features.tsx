@@ -3,8 +3,11 @@ import { Bell, CalendarCheck2, Check, ChevronDown, Download, Eye, EyeOff, Plus, 
 import { formatNightShort, formatSlotInNight, slotToShanghaiParts } from '../src/original/domain/time';
 import type { Candidate, GameTag } from '../src/original/domain/types';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { FeedbackReceipt } from './components/SuggestionBox';
+import { appVersion, errorDetails, queueFeedback } from './feedback';
 import {
   apiRequest,
+  formatErrorMessage,
   GAME_LABELS,
   formatSlotStamp,
   type Reservation,
@@ -1058,36 +1061,45 @@ export function WeeklyTemplate({
   );
 }
 
-export function VersionSettings({ token, apiBase }: { token: string; apiBase: string }) {
-  const current = import.meta.env.VITE_APP_VERSION || '0.1.0';
+export function VersionSettings({ token, apiBase, memberId }: { token: string; apiBase: string; memberId: string }) {
+  const current = appVersion;
+  const [reportId, setReportId] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [url, setUrl] = useState('');
   const [busy, setBusy] = useState(false);
 
   async function check() {
+    const started = performance.now();
     setBusy(true);
     setUrl('');
     setNotice('');
+    setReportId(null);
     try {
       const d = await apiRequest<{available: boolean; versionCode: number; version: string; url?: string}>(
         apiBase, '/api/version', token,
       );
       const parts = current.split('.').map(Number);
       const code = parts[0] * 1000000 + parts[1] * 1000 + parts[2];
-      if (!d.available) {
+      if (d?.available === false) {
         setNotice('尚无正式签名发布版。');
-      } else if (
-        d.versionCode > code &&
-        typeof d.url === 'string' &&
-        d.url.startsWith('https://github.com/rainy256/qidongapp/releases/download/')
-      ) {
+      } else if (d?.available !== true || !Number.isSafeInteger(d.versionCode) ||
+        typeof d.version !== 'string' || !d.version || typeof d.url !== 'string' ||
+        !d.url.startsWith('https://github.com/rainy256/qidongapp/releases/download/')) {
+        throw new SyntaxError('invalid_version_response');
+      } else if (d.versionCode > code) {
         setNotice(`发现新版本 ${d.version}`);
         setUrl(d.url);
       } else {
         setNotice('当前已是最新版本。');
       }
-    } catch {
-      setNotice('检查失败，请稍后重试。');
+    } catch (error) {
+      const details = errorDetails('check_update', error, started);
+      const id = queueFeedback(apiBase, token, memberId, details);
+      setReportId(id);
+      const detail = details.reason === 'offline' ? '设备离线'
+        : details.reason.startsWith('release_') ? '暂时无法读取 GitHub 发布信息'
+        : formatErrorMessage(error);
+      setNotice(`检查更新失败，${detail}。${id ? '' : '反馈暂时无法保存在本机。'}`);
     } finally {
       setBusy(false);
     }
@@ -1116,6 +1128,7 @@ export function VersionSettings({ token, apiBase }: { token: string; apiBase: st
           {notice}
         </p>
       )}
+      {reportId && <FeedbackReceipt memberId={memberId} id={reportId} />}
     </section>
   );
 }

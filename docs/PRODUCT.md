@@ -74,3 +74,22 @@ Android Keystore AES-GCM 原生插件已编写，产品构建配置单独生成 
 在仓库根目录运行 `npm run build:worker`。Wrangler 会从 `product/worker/index.mjs` 开始解析依赖，将 APK 和后端共用的 `product/native-link.mjs` 一并打入 `product/.wrangler/qidongapp-worker/index.js`。该命令只生成本地文件。
 
 使用 Cloudflare 版本上传接口时，以这个 `index.js` 作为唯一 JavaScript 模块及 `main_module`。核对正式版本继承的 D1、推送密钥、现有绑定、功能开关和兼容日期，先上传待发布版本，再按上文顺序应用缺失迁移、切换流量。发布后通过 APK 的 `/app-api/health` 和通知入口 `/open/schedule` 核对线上结果。
+
+## 建议信箱与设备报错
+
+启用顺序为 D1 迁移 `0009_feedback.sql`、产品 Worker、包含反馈功能的 APK。成员在「我的 → 建议信箱」提交建议，检查更新失败或日程保存遇到网络及服务端故障时会自动生成报错。反馈先按成员保存在设备上，收到服务端对应编号的回执后才显示已送达。
+
+在正式 D1 的 `app_feedback` 中可按编号定位一条反馈。成员 ID 和昵称来自接收时的登录身份。本机编号是安装时生成的随机标识，界面展示前八位，清除应用数据或重装后会重新生成。
+
+```sql
+-- 最近的建议。按反馈编号或本机编号排查时可追加对应的 WHERE 条件。
+SELECT datetime(received_at / 1000, 'unixepoch', '+8 hours') AS received_beijing,
+       member_nickname, member_id, substr(installation_id, 1, 8) AS device, id, message
+FROM app_feedback WHERE kind = 'suggestion' ORDER BY received_at DESC LIMIT 50;
+
+-- 将下面的编号替换为用户界面显示的反馈编号。
+SELECT member_nickname, member_id, installation_id, app_version, operation, reason,
+       http_status, upstream_status, elapsed_ms,
+       datetime(occurred_at / 1000, 'unixepoch', '+8 hours') AS occurred_beijing
+FROM app_feedback WHERE kind = 'error' AND id = '填入反馈编号';
+```

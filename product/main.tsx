@@ -25,6 +25,8 @@ import { createRefreshGate } from './refresh-gate.mjs';
 import { createRefreshLoop } from './refresh-loop.mjs';
 import { applyConfirmedWrite, type WriteResult } from './confirmed-write';
 import { NetworkDiagnostics, NetworkMeasurement } from './network-diagnostics';
+import { SuggestionBox } from './components/SuggestionBox';
+import { errorDetails, flushFeedback, queueFeedback } from './feedback';
 import { readSquadState } from './state-read';
 import { parseNativeLaunch } from './native-link.mjs';
 import {
@@ -99,6 +101,7 @@ function AppMain() {
   const refreshGate = useRef(createRefreshGate());
   const refreshLoop = useRef<ReturnType<typeof createRefreshLoop> | null>(null);
   const session = useRef<string | null>(null);
+  const feedbackOwner = useRef<{token: string; id: string} | null>(null);
   const confirmedReadsRef = useRef<{
     generation: number;
     messages: Map<string, number>;
@@ -126,6 +129,7 @@ function AppMain() {
   const tokenRef = useRef<string | null>(token);
 
   const advanceSessionGeneration = useCallback(() => {
+    feedbackOwner.current = null;
     const nextGeneration = ++requestSerial.current;
     confirmedReadsRef.current = {
       generation: nextGeneration,
@@ -279,6 +283,8 @@ function AppMain() {
       );
       if (signal.aborted || id !== requestSerial.current || session.current !== t) return false;
       if (run && measurement.current === run) run.finish('read', started, true, backup);
+      feedbackOwner.current = {token: t, id: data.me.id};
+      void flushFeedback(apiBase, t, data.me.id);
       setSnap(old => {
         const members = data.members.map(m => {
           const previous = old?.me.id === data.me.id && old.members.find(x => x.id === m.id);
@@ -412,6 +418,8 @@ function AppMain() {
       const currentSession = session.current;
       if (currentSession) {
         flushPendingReadRetries(requestSerial.current, currentSession);
+        const owner = feedbackOwner.current;
+        if (owner?.token === currentSession) void flushFeedback(apiBase, currentSession, owner.id);
       }
       const loop = refreshLoop.current;
       if (loop) loop.wake();
@@ -609,6 +617,7 @@ function AppMain() {
     }
   }
 
+  const memberId = snap?.me.id;
   const write: WriteFn = useCallback(
     async (path, input, versioned = false, actionKey) => {
       if (actionLock.current || !session.current) return false;
@@ -645,10 +654,14 @@ function AppMain() {
         if (scheduleWrite) {
           const rejected = e instanceof ApiError && e.status < 500 && e.status !== 408;
           const conflict = e instanceof ApiError && e.status === 409;
+          const reportId = memberId && !rejected
+            ? queueFeedback(apiBase, writeSession, memberId, errorDetails('save_schedule', e, started))
+            : null;
           const detail = formatErrorMessage(e);
           const message = rejected ? detail + '。本次修改未保存。' : detail + '。尚未收到保存确认，可再次点保存。';
           setSaveError({
-            message: conflict ? '日程已在另一设备更新，请拉取最新日程。' : message + '草稿已保留。',
+            message: conflict ? '日程已在另一设备更新，请拉取最新日程。'
+              : message + '草稿已保留。' + (reportId ? '反馈编号 ' + reportId : ''),
             isConflict: conflict,
           });
           if (rejected) attempt.current = null;
@@ -669,7 +682,7 @@ function AppMain() {
         setBusyKey(null);
       }
     },
-    [refresh],
+    [memberId, refresh],
   );
 
   const handleMarkRead = useCallback((target: ReadTarget) => {
@@ -1241,7 +1254,8 @@ function AppMain() {
                 measurement.current = previous ? null : report;
                 setDiagnostics({ report, active: !previous });
               }} />
-              <VersionSettings token={token} apiBase={apiBase} />
+              <VersionSettings key={'version-' + snap.me.id} token={token} apiBase={apiBase} memberId={snap.me.id} />
+              <SuggestionBox key={'suggestion-' + snap.me.id} token={token} apiBase={apiBase} member={snap.me} />
             </>
           )}
         </>

@@ -4,7 +4,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { HomeView } from '../components/HomeView';
 import { ScheduleEditor } from '../components/ScheduleEditor';
-import { PushSettings, ReservationPanel } from '../features';
+import { PushSettings, ReservationPanel, VersionSettings } from '../features';
+import { SuggestionBox } from '../components/SuggestionBox';
+import { flushFeedback } from '../feedback';
 import { NetworkMeasurement } from '../network-diagnostics';
 import { slotToShanghaiParts } from '../../src/original/domain/time';
 import type { RoomSnapshot } from '../../src/original/domain/types';
@@ -35,6 +37,60 @@ function button(text: string) {
   return result;
 }
 function click(text: string) { act(() => button(text).click()); }
+
+it('建议离线排队、重新打开后按原成员补传，收到回执才显示送达', async () => {
+  localStorage.clear();
+  const connectivity = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  const fetcher = vi.fn(async (_url: string, init: RequestInit) =>
+    Response.json({id: JSON.parse(String(init.body)).id}, {status:201}));
+  vi.stubGlobal('fetch', fetcher);
+  const box = (id: string) => <SuggestionBox key={id} apiBase="" token={'token-' + id} member={{id,nickname:id}} />;
+  try {
+    render(box('m1'));
+    expect(button('提交建议').disabled).toBe(true);
+    const field = host.querySelector('textarea')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, '  希望支持周末提醒  ');
+      field.dispatchEvent(new Event('input', {bubbles:true}));
+    });
+    click('提交建议');
+    const id = host.querySelector('code')!.textContent;
+    expect(host.textContent).toContain('待发送');
+    expect(fetcher).not.toHaveBeenCalled();
+    render(box('m2'));
+    expect(host.querySelector('code')).toBeNull();
+    connectivity.mockReturnValue(true);
+    await flushFeedback('', 'token-m2', 'm2');
+    expect(fetcher).not.toHaveBeenCalled();
+    render(box('m1'));
+    await act(async () => { await flushFeedback('', 'token-m1', 'm1'); });
+    expect(host.textContent).toContain('已送达');
+    expect(host.querySelector('code')!.textContent).toBe(id);
+    expect(JSON.parse(String(fetcher.mock.calls[0][1].body))).toMatchObject({id, memberId:'m1', message:'希望支持周末提醒'});
+    await flushFeedback('', 'token-m1', 'm1');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  } finally { connectivity.mockRestore(); localStorage.clear(); }
+});
+
+it('检查更新记录上游原因和状态，仅失败时上报', async () => {
+  localStorage.clear();
+  const fetcher = vi.fn(async (url: string, init: RequestInit) => url.endsWith('/feedback')
+    ? Response.json({id: JSON.parse(String(init.body)).id})
+    : Response.json({error:'version_unavailable', reason:'release_http', upstreamStatus:403}, {status:503}));
+  vi.stubGlobal('fetch', fetcher);
+  render(<VersionSettings apiBase="" token="fixture" memberId="m3" />);
+  await act(async () => button('检查更新').click());
+  expect(host.textContent).toContain('检查更新失败');
+  expect(host.textContent).toContain('已送达');
+  const data = JSON.parse(String(fetcher.mock.calls[1][1].body));
+  expect(data).toMatchObject({operation:'check_update', memberId:'m3', httpStatus:503, reason:'release_http', upstreamStatus:403});
+  expect(data.id).toBe(host.querySelector('code')!.textContent);
+  fetcher.mockResolvedValueOnce(Response.json({available:false}));
+  await act(async () => button('检查更新').click());
+  expect(host.textContent).toContain('尚无正式签名发布版');
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  localStorage.clear();
+});
 function select(field: HTMLSelectElement, value: number) {
   act(() => { field.value = String(value); field.dispatchEvent(new Event('change', { bubbles: true })); });
 }

@@ -1,7 +1,8 @@
 import {nativeLanding} from './native-links.mjs';
 import {authenticate,login,account,allowAttempt} from './auth.mjs';
 import {MEMBER_IDS,REPLIES,GAMES,normalizeSchedule,replyColumn,mutationValid,secretValid,digest,newToken,inviteView} from './logic.mjs';
-import {latestVersion} from './version.mjs';
+import {latestVersion, ReleaseError} from './version.mjs';
+import {acceptFeedback} from './feedback.mjs';
 import {encryptSpt,validSpt} from './spt.mjs';
 import {scheduleView,normalizeTemplate,updateOverrides,ownSchedule,writeWeekly} from './weekly.mjs';
 import {drainPush} from './push.mjs';
@@ -33,7 +34,11 @@ export default {async fetch(req,env,ctx){
   }
   const auth=await authenticate(req,env,now);if(!auth)return json({error:'unauthorized'},401);const me=auth.member;
   if(path==='/api/account'||path.startsWith('/api/account/'))return await account(req,env,auth,req.method==='POST'?await body(req):null,now,json);
-  if(path==='/api/version'&&req.method==='GET'){try{return json(await latestVersion());}catch{return json({error:'version_unavailable'},503);}}
+  if(path==='/api/feedback'&&req.method==='POST')return await acceptFeedback(req,env,me,now,json);
+  if(path==='/api/version'&&req.method==='GET'){
+   try{return json(await latestVersion());}
+   catch(e){return json({error:'version_unavailable',...(e instanceof ReleaseError?{reason:e.message,upstreamStatus:e.status}:{})},503);}
+  }
   if(path==='/api/push'&&req.method==='GET'){
    const [binding,preferences,jobs]=await env.DB.batch([
     env.DB.prepare('SELECT bound_at FROM app_push_bindings WHERE member_id=?').bind(me.id),

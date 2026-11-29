@@ -161,6 +161,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     public code: string,
+    public reason?: string,
+    public upstreamStatus?: number,
   ) {
     super(code);
   }
@@ -184,7 +186,7 @@ export async function apiRequest<T>(
   }, async res => {
     if (!res.ok) {
       const data = await res.json().catch(() => null);
-      throw new ApiError(res.status, data?.error || 'request_failed');
+      throw new ApiError(res.status, data?.error || 'request_failed', data?.reason, data?.upstreamStatus);
     }
     return await res.json() as T;
   }, path === '/api/state' && !input ? STATE_TIMEOUT_MS : undefined);

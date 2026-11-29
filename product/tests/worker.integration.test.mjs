@@ -15,6 +15,34 @@ function setup(){
  return {db,env};
 }
 const mut=()=>crypto.randomUUID();
+test('feedback binds member and device, validates content and returns an idempotent database receipt',async()=>{
+ const {db,env}=setup();
+ const token=mut().replaceAll('-','')+mut().replaceAll('-','');
+ db.prepare("UPDATE app_members SET token_hash=?,nickname='测试成员' WHERE id='m1'").run(await digest(token));
+ const base={id:'1234567890abcdef',memberId:'m1',installationId:mut(),occurredAt:Date.now(),appVersion:'0.1.10'};
+ const send=(body,authenticated=true)=>worker.fetch(new Request('https://example.test/api/feedback',{
+  method:'POST',headers:authenticated?{Authorization:'Bearer '+token}:{},body:JSON.stringify(body)}),env,{});
+ const suggestion={...base,kind:'suggestion',message:'  提醒可以提前五分钟吗？  ',nickname:'错误署名'};
+ try {
+  assert.equal((await send(suggestion,false)).status,401);
+  assert.equal((await send({...suggestion,memberId:'m2'})).status,403);
+  assert.equal((await send({...suggestion,message:'  '})).status,400);
+  assert.equal((await send({...suggestion,message:'a'.repeat(1001)})).status,400);
+  assert.equal((await send({...suggestion,message:'a'.repeat(9000)})).status,413);
+  const created=await send(suggestion);
+  assert.equal(created.status,201);assert.deepEqual(await created.json(),{id:base.id});
+  assert.equal((await send({...suggestion,message:'重复提交'})).status,200);
+  const error={...base,id:'2234567890abcdef',installationId:mut(),kind:'error',operation:'check_update',
+    reason:'release_http',httpStatus:503,upstreamStatus:403,elapsedMs:1200};
+  assert.equal((await send({...error,reason:'unbounded detail'})).status,400);
+  assert.equal((await send({...error,message:'sensitive input'})).status,201);
+  const rows=db.prepare('SELECT * FROM app_feedback ORDER BY id').all();
+  assert.equal(rows.length,2); assert.equal(rows[0].message,'提醒可以提前五分钟吗？');
+  assert.equal(rows[0].member_id,'m1');assert.equal(rows[0].member_nickname,'测试成员');
+  assert.equal(rows[1].message,null);assert.equal(rows[1].upstream_status,403);
+  assert.notEqual(rows[0].installation_id,rows[1].installation_id);
+ } finally {db.close();}
+});
 test('three-member activation, authenticated state, invitations, outbox, reservations and weekly schedule',async()=>{
  const {db,env}=setup();const originalFetch=globalThis.fetch;let upstream=0;
  globalThis.fetch=async(url,opts)=>{assert.equal(url,'https://wxpusher.zjiecode.com/api/send/message/simple-push');assert.equal(JSON.parse(opts.body).spt,'SPT_test_member_two_only');upstream++;return Response.json({code:1000,success:true});};
