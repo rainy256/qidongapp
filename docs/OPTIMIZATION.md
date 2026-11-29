@@ -43,6 +43,7 @@
 | OPT-024 | 日程交互 | P1 | 说明「未来七天都没空」保存后不会还原旧时段 | 建议实施（正式 APK 网页资源和隔离 Worker 复现） |
 | OPT-025 | 推送可靠性 | P2 | 不让冷却中的任务挤掉可发送的提醒 | 建议实施（本地 Worker 复现） |
 | OPT-026 | 车票交互 | P2 | 车票过期后保留改约入口 | 建议实施（正式 APK 网页资源离线复现） |
+| OPT-027 | 界面可读性 | P2 | 提高深色模式主按钮文字对比度 | 建议实施（正式 APK 样式离线测算） |
 
 
 ## 建议详情
@@ -245,6 +246,12 @@
 - 依据：[等待警告及待确认操作区](https://github.com/rainy256/qidongapp/blob/f180a7d5aae1b75cebccb4256be888c0e338cd4a/product/components/HomeView.tsx#L247-L250)、[警告渲染](https://github.com/rainy256/qidongapp/blob/f180a7d5aae1b75cebccb4256be888c0e338cd4a/product/components/HomeView.tsx#L316-L366)、[历史车票改约入口](https://github.com/rainy256/qidongapp/blob/f180a7d5aae1b75cebccb4256be888c0e338cd4a/product/components/HomeView.tsx#L396-L401)。在开启改约功能的 v0.1.12 离线模拟中，车票还剩约两分钟，点等待五分钟并保留「这张车票会先到期」提示，不提交回复。下一次模拟状态更新到截止后，同一未集结车票仍出现在历史，但「换个时间约」消失；离开首页再返回，同一快照下按钮恢复。过期后警告控件不再显示，保留的警告状态却继续挡住历史入口。模拟过程中没有发送回复、真实通知，也未连接生产。
 - 建议与验收：未过期待确认时才允许该临时警告影响改约入口；车票过期并移入历史时，仍按现有开关和集结状态展示正确入口，不要求切页刷新，也不自动提交回复或预约。覆盖打开警告后过期、未开警告直接过期、已集结和改约关闭四种情况。
 
+### OPT-027 · 提高深色模式主按钮文字对比度
+
+- 类别：界面可读性；优先级：P2；状态：建议实施（正式 APK 样式离线测算，未做真机显示验收）。
+- 依据：[深色配色](https://github.com/rainy256/qidongapp/blob/e29f3fe35720239c1d8f5077042a5e2e894d9a3c/src/original/styles/tokens.css#L125-L145)、[通用主按钮样式](https://github.com/rainy256/qidongapp/blob/e29f3fe35720239c1d8f5077042a5e2e894d9a3c/product/product.css#L237-L270)和[日程主按钮样式](https://github.com/rainy256/qidongapp/blob/e29f3fe35720239c1d8f5077042a5e2e894d9a3c/src/original/components/NightEditor.module.css#L522-L541)。从 v0.1.12 正式签名 APK 内的 CSS 取值测算：[「立即启动」](https://github.com/rainy256/qidongapp/blob/e29f3fe35720239c1d8f5077042a5e2e894d9a3c/product/components/HomeView.tsx#L541-L548)和[「保存我的时间」](https://github.com/rainy256/qidongapp/blob/e29f3fe35720239c1d8f5077042a5e2e894d9a3c/product/components/ScheduleEditor.tsx#L889-L899)在深色模式下都用白色文字；默认底色 `#6574f2` 的对比度约 3.937:1，悬停底色 `#7684f7` 约 3.274:1，低于 [WCAG 2.2 SC 1.4.3](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) 普通文本 4.5:1 的基准。浅色对应配色分别约 5.489:1 和 6.704:1。本次仅核对指定按钮的样式和配色，不代表整套应用的无障碍验收。
+- 建议与验收：调整深色主题的主按钮文字色或底色，保留紫色风格，不改按钮操作、浅色主题或系统高对比设置。回归上述两个可用按钮的默认、悬停、按下和键盘焦点状态，文字对比度均至少 4.5:1，焦点提示保持清楚；使用未四舍五入的比值判断。
+
 ## 更新记录
 
 - 2026-11-27：初始化建议池；来源为 v0.1.7 的既有代码审核及 CI 结果。本轮未另行联网研究，也未执行新的真机测试。
@@ -272,3 +279,5 @@
 - 2026-11-29：定期巡检 main `94fe379` 与 v0.1.12，交叉核对并新增 OPT-024、OPT-025。只运行正式 APK 网页资源和隔离 Worker/SQLite 测试，未触及生产或真实推送；本次只更新建议文档，未变更代码或发布 APK。
 
 - 2026-11-29：定期巡检 main `f180a7d` 与 v0.1.12，交叉核对并新增 OPT-026。仅运行正式 APK 网页资源的离线 DOM 模拟；本次只更新建议文档，未改应用、接触生产数据或发布 APK。
+
+- 2026-11-29：定期巡检 main `e29f3fe` 与 v0.1.12，离线测算并交叉核对深色主按钮配色，新增 OPT-027。本次只更新建议文档，未改应用代码、接触生产数据、运行真机或发布 APK。
