@@ -26,6 +26,14 @@
 | OPT-007 | 日程交互 | P1 | 快捷填充时保护已有日程草稿 | 已包含于 v0.1.11 |
 | OPT-008 | 前端性能 | P2 | 减少首页无意义的时钟刷新 | 已包含于 v0.1.11 |
 | OPT-009 | 时间与日程 | P1 | 预约表单不静默更换已选择的开始时间 | 已包含于 v0.1.11 |
+| OPT-010 | 预约交互 | P1 | 未修改时间的改期不应重置确认 | 建议实施 |
+| OPT-011 | 预约交互 | P2 | 改期遇到版本冲突时保留所选时间 | 待评估 |
+| OPT-012 | 日程交互 | P1 | 保存冲突后只用新读取重载日程 | 建议实施 |
+| OPT-013 | 日程交互 | P1 | 保存中及切页时保护每周模板草稿 | 建议实施 |
+| OPT-014 | 预约交互 | P1 | 预约写入回执丢失时支持安全重试 | 建议实施 |
+| OPT-015 | 后端稳定性 | P1 | 推送发送前复核催促和预约提醒 | 建议实施 |
+| OPT-016 | 发布质量 | P1 | 正式发布必须使用已验收的同一 APK | 建议实施 |
+| OPT-017 | Android 可靠性 | P1 | 安全会话长期无法读取时提供本机恢复 | 待验证 |
 
 
 ## 建议详情
@@ -117,6 +125,47 @@
 - 验收：例如 20:29 选择 20:30 开始，轮询进入 20:30 后，不得未经重新选择直接提交 21:00。分别覆盖新建/改期、北京时间 06:00 窗口滚动、末日越界、预约冲突、正常刷新不影响有效选择，以及自动初始化无障碍提示。使用可控时钟和组件交互测试，真机验证。无请求成功前不显示已预约。
 - 成本：小；风险：旧选择过期时增加一次操作，但可避免错误时间通知全队。当前未发现实际误预约记录，也未执行线上写入测试。
 
+### OPT-010 · 未修改时间的改期不应重置确认
+
+- 依据：[改期提交](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/features.tsx#L540-L559)允许原起止时间直接提交；[Worker 改期分支](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/worker/reservations.mjs#L24-L29)仍重置参加确认、递增版本，[数据库触发器](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/worker/migrations/0003_notifications_reservations.sql#L49-L53)随版本变更写消息并更新提醒。用实际迁移和 SQL 在内存 SQLite 验证：一次原样改期使确认从 3 人变为 1 人，原有待发提醒从 3 条变为 0 条，新增 3 条更新消息。未访问线上数据。
+- 建议与验收：界面未修改时间时禁用改期提交；服务端对同一版本、同一起止时间的有效预约返回现有记录，不修改版本、确认状态和提醒，也不新增消息。真正改期仍正常要求重新确认，过期或旧版本请求仍按原规则处理。
+
+### OPT-011 · 改期遇到版本冲突时保留所选时间
+
+- 依据：[打开改期表单](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/features.tsx#L771-L779)保存当时的预约记录，[提交表单](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/features.tsx#L548-L569)继续使用其中的旧版本号。队友确认导致版本变化后，[收到 409 后刷新](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/main.tsx#L670-L676)只更新列表，同一表单再次提交仍可能冲突。源码审阅，未做界面或真机复现。
+- 建议与验收：模拟队友在改期编辑期间确认。收到冲突后保留用户选择的时间，显示预约最新状态，由用户明确确认后才按新版本提交；不得自动重写。若预约已取消或已开始，阻止重新提交。
+
+### OPT-012 · 保存冲突后只用新读取重载日程
+
+- 依据：[日程 409 分支](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/main.tsx#L654-L675)没有作废旧读取；[「拉取最新」绑定](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/main.tsx#L1089-L1104)可复用在途轮询，[编辑器](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/components/ScheduleEditor.tsx#L478-L494)收到成功就清草稿。轮询若在另一台设备保存前已经取得旧版本，点「拉取最新」仍可能重载旧日程。
+- 建议与验收：普通刷新仍可复用在途读取；显式冲突重载必须使用冲突之后开始的新读取。模拟旧版本轮询在途、另一台设备已保存新版本、本机返回 409，旧响应不能结束重载或清空草稿；读取到新版本才重置，新读取失败时保留草稿。
+- 验证范围：在独立 Node 进程运行[既有 4 条读取门控测试](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/tests/refresh-gate.test.mjs)及 1 条临时内存竞态测试，5/5 通过。竞态验证默认调用只读到旧结果，要求后续读取才取得新版本；未验证整套界面、生产或真机。
+
+### OPT-013 · 保存中及切页时保护每周模板草稿
+
+- 依据：[每周模板保存回执](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/features.tsx#L851-L879)会清除修改标记并同步为服务器模板，但等待回执时[添加、删除和时间选择](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/features.tsx#L927-L986)仍能编辑，旧提交成功可覆盖后续修改。[页面挂载条件](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/main.tsx#L1089-L1115)也使模板草稿在离开日程页后随组件卸载消失。此条针对每周模板，不是 OPT-007 的七天编辑器。静态审阅；影响未提交草稿，未验证线上或真机。
+- 建议与验收：保存中禁用模板修改，或保留提交后的新改动；切页时保留当前成员的草稿和基础版本，或明确确认放弃。模拟保存 A 等待回执时尝试编辑 B，A 回执不得静默覆盖 B。主动切页或通过通知离开再返回时草稿不得无提示消失，切换账号不得显示前一成员草稿。
+
+### OPT-014 · 预约写入回执丢失时支持安全重试
+
+- 依据：[Worker 预约分支](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/worker/reservations.mjs#L7-L29)仅新建预约支持操作去重。使用 Worker 逻辑和内存 SQLite 验证：确认、改期和取消首次返回 200，模拟回执丢失后原样重试均返回 409。未执行线上写入。
+- 建议与验收：为三类操作添加可选操作标识，首次写入仅执行一次，收到相同请求的重试返回原回执，不重复变更、写消息或安排推送；不同操作使用过时版本仍返回冲突。保持旧 APK 不传操作标识时的接口兼容。
+
+### OPT-015 · 推送发送前复核催促和预约提醒
+
+- 依据：[催促入队检查](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/worker/index.mjs#L95-L102)只检查入队时的回复；[推送发送前复核](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/worker/push.mjs#L17-L40)目前只针对到场提醒，[预约变更触发器](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/worker/migrations/0003_notifications_reservations.sql#L49-L53)只作废尚未领取的待发预约提醒。模拟推送服务记录到收件人已回复「马上来」后的旧催促，以及任务已领取而预约随后取消的旧提醒。未发送真实通知。
+- 建议与验收：发送前重新检查催促目标仍可催、预约仍有效且版本匹配。已「马上来」或「今天不玩」的成员不再被催；取消或改期后不发送旧版本提醒；有效任务照常发送。已交给推送服务的请求无法撤回。
+
+### OPT-016 · 正式发布必须使用已验收的同一 APK
+
+- 依据：[v0.1.11 候选构建](https://github.com/rainy256/qidongapp/actions/runs/46235986477)与[正式发布](https://github.com/rainy256/qidongapp/actions/runs/46236473633)的 APK SHA-256 一致，也与[公开发布文件](https://github.com/rainy256/qidongapp/releases/tag/v0.1.11)吻合（`8f88568bbd209f23aa80f7621944bf8ed07b895ea2e136c9c164fd7b29f08159`）。[正式工作流](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/.github/workflows/android-release.yml#L58-L86)目前独立重建，未强制与候选文件比对。[候选工作流](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/.github/workflows/android-candidate.yml#L57-L85)验证从 v0.1.10 升级的包名、签名和版本兼容，未做真机覆盖安装。
+- 建议与验收：优先发布已验收的候选 APK 原件；如重新构建，发布前必须与该候选核对 SHA-256、签名证书、包名和版本，不一致即阻断。提交 npm 锁文件并使用 `npm ci` 固定依赖，不据此保证构建逐字节可复现。继续使用 OPT-006 的真机验收记录。
+
+### OPT-017 · 安全会话长期无法读取时提供本机恢复
+
+- 依据：[SecureSession 解密逻辑](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/android/SecureSessionPlugin.java#L23-L34)在读取或解密异常时返回失败；[启动失败界面](https://github.com/rainy256/qidongapp/blob/3eab5723eeca5622afcd1014234f9006ac0ab37a/product/main.tsx#L847-L871)只允许「重新连接」重复读取。若既有密文持续无法解密，用户无法进入登录页。源码审阅，未在真机确认触发条件或频率。
+- 建议与验收：保留短暂故障的重试；持续失败时提供经用户确认的「清除本机登录并重新登录」，仅清理本机会话并在必要时重建 App 的会话密钥，不明文保存凭据，不更改后端账户或其他设备会话。分别测试短暂失败后读回和持久失败后重新登录，未确认不得清除。
+
 ## 更新记录
 
 - 2026-11-27：初始化建议池；来源为 v0.1.7 的既有代码审核及 CI 结果。本轮未另行联网研究，也未执行新的真机测试。
@@ -130,3 +179,5 @@
 - 验证：[实施提交 cb04378](https://github.com/rainy256/qidongapp/commit/cb04378ed31aefd8131cfd72c8a7e0b668779bec) 的本地 100 项自动化测试通过。Chromium 配合模拟接口验证了草稿切页、单次及连续读取失败、重连补刷、401 后切换成员的草稿隔离。[产品 Android 构建](https://github.com/rainy256/qidongapp/actions/runs/45971162314)和[探针 Android 构建](https://github.com/rainy256/qidongapp/actions/runs/45971162303)均通过，已生成调试包。本次未执行真机覆盖安装、真实推送及实际网络耗时测量。
 
 - 2026-11-29：对照 [OPT-001 修复至 v0.1.11](https://github.com/rainy256/qidongapp/compare/6afb7c636ccad43ea6b564a2f98d1d4933cbac39...v0.1.11) 和 [后续优化实施至 v0.1.11](https://github.com/rainy256/qidongapp/compare/cb04378ed31aefd8131cfd72c8a7e0b668779bec...v0.1.11)，更新现行索引。未补填真机验收或网络实测结果。
+
+- 2026-11-29：基于 main `3eab572` 完成四路审查，新增 OPT-010 至 OPT-017。分组运行的 41 项 Node 测试与 4 项数据库模式测试均通过；专项模拟及公开发布产物核对的范围见各条。没有向生产写入，也未执行真机验收、构建或发布 APK；本次只更新建议文档。
