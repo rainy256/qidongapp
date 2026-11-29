@@ -64,6 +64,8 @@
 | OPT-045 | 到场提醒 | P2 | 提示车票临近到期时到场提醒可能发不出 | 建议实施（隔离 Worker 与模拟调度复现） |
 | OPT-046 | 设备管理 | P2 | 注销设备后不显示先前读取的旧列表 | 建议实施（正式 APK 网页资源和隔离 Worker 复现） |
 | OPT-047 | 日程无障碍 | P2 | 日程时间轴提供键盘直达保存 | 建议实施（正式 APK 网页资源窄屏 DOM 复现） |
+| OPT-048 | 弱网车票 | P2 | 慢速状态读取不提前判定车票过期 | 建议实施（正式 APK 网页资源和模拟网络时钟复现） |
+| OPT-049 | 账号可用性 | P2 | 登录失效后默认选回刚才确认的身份 | 建议实施（正式 APK 网页资源和模拟原生桥复现） |
 
 
 ## 建议详情
@@ -392,6 +394,18 @@
 - 依据：[时间格](https://github.com/rainy256/qidongapp/blob/21f46af98c0e331aad77835a6a5c131959b38837/product/components/OverlapTimeline.tsx#L155-L163)是默认可聚焦按钮，[展开完整剩余时间轴](https://github.com/rainy256/qidongapp/blob/21f46af98c0e331aad77835a6a5c131959b38837/product/components/OverlapTimeline.tsx#L182-L201)会再绘制重合部分相同的时段，[日程编辑器](https://github.com/rainy256/qidongapp/blob/21f46af98c0e331aad77835a6a5c131959b38837/product/components/ScheduleEditor.tsx#L775-L786)把时间轴放在[保存区](https://github.com/rainy256/qidongapp/blob/21f46af98c0e331aad77835a6a5c131959b38837/product/components/ScheduleEditor.tsx#L879-L902)前。使用 v0.1.12 网页资源模拟 360 像素触屏宽度，两名队友各自保存同一个未来整天的空闲。最后一个时间下拉框到「保存我的时间」之间，默认有 48 个可聚焦时间格，展开后有 96 个，其中 48 个时段的可访问标签各出现两次；重合两小时及无重合的对照分别是 6 个和 0 个。检查的是 DOM 顺序与按钮焦点能力，不是物理键盘、TalkBack 或真机布局。
 - 建议与验收：在时间轴前提供可聚焦的「跳到保存」入口，或让时间格组支持受控焦点移动，让用户从时间输入往后走时不必逐格经过几十个时间格；仍能主动进入完整时间轴、听读或查看成员和时段，保留触屏操作。覆盖折叠、展开、无重合、整天重合，补做真实 Android 键盘与 TalkBack 验证；不改日程数据或保存语义。
 
+### OPT-048 · 慢速状态读取不提前判定车票过期
+
+- 类别：弱网车票；优先级：P2；状态：建议实施（正式 APK 网页资源、隔离 Worker 和模拟网络时钟复现）。
+- 依据：[状态读取](https://github.com/rainy256/qidongapp/blob/2d048a3fd44dbd5944d2894d21ac7b348a0497e9/product/state-read.ts#L45-L57)记录最终采纳那一路请求的发起时刻，[快照](https://github.com/rainy256/qidongapp/blob/2d048a3fd44dbd5944d2894d21ac7b348a0497e9/product/main.tsx#L296-L305)把这个时刻与实际在之后取得的 [Worker 时钟](https://github.com/rainy256/qidongapp/blob/2d048a3fd44dbd5944d2894d21ac7b348a0497e9/product/worker/index.mjs#L15-L16)配对，[首页](https://github.com/rainy256/qidongapp/blob/2d048a3fd44dbd5944d2894d21ac7b348a0497e9/product/components/HomeView.tsx#L71-L75)再加上从发出请求到当前的时间，并据此[判定车票过期](https://github.com/rainy256/qidongapp/blob/2d048a3fd44dbd5944d2894d21ac7b348a0497e9/product/components/HomeView.tsx#L168-L170)。隔离测试中车票 20:30:00 到期，两组均于 20:29:58 收到 Worker 成功返回的待回复车票；无延迟组能在首页回复且获 200；仅模拟请求到达 Worker 前多耗时 4 秒、回程无额外时延的组却提前将车票移入历史、移除回复入口。同一时刻由测试直接验证的回复仍获 200，真正到期后对照被 Worker 拒绝（409）。仅验证模拟链路，不推断线上延迟或频率。
+- 建议与验收：区分测量请求耗时与推算服务端时间。保留单调时钟；不把去程等待算成服务端采样后的时间，未明确到期时不按偏快的估计隐藏回复。覆盖快速、去程慢、回程慢及真实到期，保持 Worker 截止时间、人工确认、失败反馈及原有轮询规则，不自动发送或重试回复。
+
+### OPT-049 · 登录失效后默认选回刚才确认的身份
+
+- 类别：账号可用性；优先级：P2；状态：建议实施（正式 APK 网页资源、模拟原生桥和隔离 Worker 复现）。
+- 依据：[登录身份选择](https://github.com/rainy256/qidongapp/blob/2d048a3fd44dbd5944d2894d21ac7b348a0497e9/product/main.tsx#L66-L72)默认成员一，[启动恢复](https://github.com/rainy256/qidongapp/blob/2d048a3fd44dbd5944d2894d21ac7b348a0497e9/product/main.tsx#L243-L247)和[会话失效返回登录](https://github.com/rainy256/qidongapp/blob/2d048a3fd44dbd5944d2894d21ac7b348a0497e9/product/main.tsx#L320-L345)未利用此前成功读取确认的成员身份，[提交登录](https://github.com/rainy256/qidongapp/blob/2d048a3fd44dbd5944d2894d21ac7b348a0497e9/product/main.tsx#L575-L588)照当前选择请求。模拟启动读出成员二的有效会话并成功加载小队，待会话过期收到 401 后退回登录页，却默认选中成员一。按此默认项输入成员二正确的测试口令，实际 Worker 仍按成员一核验，正确返回 401；手动切回成员二，同一口令即可登录。成员一的对照原样一次成功。测试没有真实账号、手机和生产操作，未发现身份被错误接受。
+- 建议与验收：同一次 App 运行中，因会话失效重登时，默认选回由该会话成功读取确认的成员，并明显展示该选择；允许手动更换。覆盖成员二/三失效重登、已主动切换、首次启动无法确认旧身份，保留会话清理及服务端验证规则，不保存或自动填入口令，也不自动发起登录。
+
 ## 更新记录
 
 - 2026-11-27：初始化建议池；来源为 v0.1.7 的既有代码审核及 CI 结果。本轮未另行联网研究，也未执行新的真机测试。
@@ -441,3 +455,5 @@
 - 2026-11-29：定期巡检 main `a2d35fe` 与 v0.1.12，交叉核对并新增 OPT-044、OPT-045。仅运行正式 APK 网页资源、模拟原生桥及隔离 Worker/调度/通知服务测试；本次只更新建议文档，未改应用、接触生产数据、发送真实通知或发布 APK。
 
 - 2026-11-29：定期巡检 main `21f46af` 与 v0.1.12，交叉核对并新增 OPT-046、OPT-047。仅运行正式 APK 网页资源窄屏 DOM、隔离 Worker/网关及内存数据库测试；本次只更新建议文档，未改应用、接触生产数据、运行真机或发布 APK。
+
+- 2026-11-29：定期巡检 main `2d048a3` 与 v0.1.12，交叉核对并新增 OPT-048、OPT-049。仅运行正式 APK 网页资源、模拟网络/原生桥和隔离 Worker/网关及内存数据库测试；本次只更新建议文档，未改应用、接触生产数据、运行真机或发布 APK。
