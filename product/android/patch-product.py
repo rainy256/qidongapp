@@ -60,6 +60,16 @@ assert "registerPlugin(SecureSessionPlugin.class)" in s
 assert "applySystemBarAppearance" in s
 p.write_text(s, encoding="utf-8")
 
+# Copy custom app launcher icons and splash screen assets into Android resources.
+custom_res = Path("product/android/res")
+assert custom_res.is_dir()
+res_dir = root / "res"
+for old_splash in list(res_dir.glob("drawable-port-*/splash.png")) + list(res_dir.glob("drawable-land-*/splash.png")):
+    old_splash.unlink()
+shutil.copytree(custom_res, res_dir, dirs_exist_ok=True)
+assert (res_dir / "mipmap-xxxhdpi/ic_launcher_foreground.png").exists()
+assert (res_dir / "drawable/splash.png").exists()
+
 # Match initial status bar icon appearance and API < 35 bar color before WebView draws.
 styles = root / "res/values/styles.xml"
 assert styles.exists()
@@ -76,7 +86,15 @@ if 'name="android:windowLightStatusBar"' not in st:
         count=1,
     )
     assert n == 1
-    styles.write_text(st, encoding="utf-8")
+if 'name="windowSplashScreenBackground"' not in st:
+    st, n = re.subn(
+        r'(<style\s+name="AppTheme\.NoActionBarLaunch"[^>]*>[\s\S]*?)(    </style>)',
+        lambda m: m.group(1) + '        <item name="windowSplashScreenBackground">#FFFBF4</item>\n' + m.group(2),
+        st,
+        count=1,
+    )
+    assert n == 1
+styles.write_text(st, encoding="utf-8")
 
 night_styles_dir = root / "res/values-night"
 night_styles_dir.mkdir(parents=True, exist_ok=True)
@@ -89,6 +107,11 @@ night_styles_dir.mkdir(parents=True, exist_ok=True)
         <item name="android:background">@null</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:statusBarColor">#1C1821</item>
+    </style>
+
+    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+        <item name="android:background">@drawable/splash</item>
+        <item name="windowSplashScreenBackground">#1C1821</item>
     </style>
 </resources>
 """,
