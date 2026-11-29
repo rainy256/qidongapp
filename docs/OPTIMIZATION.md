@@ -44,6 +44,8 @@
 | OPT-025 | 推送可靠性 | P2 | 不让冷却中的任务挤掉可发送的提醒 | 建议实施（本地 Worker 复现） |
 | OPT-026 | 车票交互 | P2 | 车票过期后保留改约入口 | 建议实施（正式 APK 网页资源离线复现） |
 | OPT-027 | 界面可读性 | P2 | 提高深色模式主按钮文字对比度 | 建议实施（正式 APK 样式离线测算） |
+| OPT-028 | 日程完整性 | P1 | 七天日程保存绑定原编辑日期范围 | 建议实施（正式 APK 网页资源和隔离 Worker 复现） |
+| OPT-029 | 账号可用性 | P2 | 账号设置读取失败后可原地重试 | 建议实施（正式 APK 网页资源离线复现） |
 
 
 ## 建议详情
@@ -252,6 +254,18 @@
 - 依据：[深色配色](https://github.com/rainy256/qidongapp/blob/e29f3fe35720239c1d8f5077042a5e2e894d9a3c/src/original/styles/tokens.css#L125-L145)、[通用主按钮样式](https://github.com/rainy256/qidongapp/blob/e29f3fe35720239c1d8f5077042a5e2e894d9a3c/product/product.css#L237-L270)和[日程主按钮样式](https://github.com/rainy256/qidongapp/blob/e29f3fe35720239c1d8f5077042a5e2e894d9a3c/src/original/components/NightEditor.module.css#L522-L541)。从 v0.1.12 正式签名 APK 内的 CSS 取值测算：[「立即启动」](https://github.com/rainy256/qidongapp/blob/e29f3fe35720239c1d8f5077042a5e2e894d9a3c/product/components/HomeView.tsx#L541-L548)和[「保存我的时间」](https://github.com/rainy256/qidongapp/blob/e29f3fe35720239c1d8f5077042a5e2e894d9a3c/product/components/ScheduleEditor.tsx#L889-L899)在深色模式下都用白色文字；默认底色 `#6574f2` 的对比度约 3.937:1，悬停底色 `#7684f7` 约 3.274:1，低于 [WCAG 2.2 SC 1.4.3](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) 普通文本 4.5:1 的基准。浅色对应配色分别约 5.489:1 和 6.704:1。本次仅核对指定按钮的样式和配色，不代表整套应用的无障碍验收。
 - 建议与验收：调整深色主题的主按钮文字色或底色，保留紫色风格，不改按钮操作、浅色主题或系统高对比设置。回归上述两个可用按钮的默认、悬停、按下和键盘焦点状态，文字对比度均至少 4.5:1，焦点提示保持清楚；使用未四舍五入的比值判断。
 
+### OPT-028 · 七天日程保存绑定原编辑日期范围
+
+- 类别：日程完整性；优先级：P1；状态：建议实施（正式 APK 网页资源和隔离 Worker 复现）。
+- 依据：[日程编辑提交](https://github.com/rainy256/qidongapp/blob/d95e057e88de4ce68d5035ba8c9a09aa210082fd/product/components/ScheduleEditor.tsx#L450-L470)和[客户端请求](https://github.com/rainy256/qidongapp/blob/d95e057e88de4ce68d5035ba8c9a09aa210082fd/product/main.tsx#L817-L825)发送时段、日程版本和没空标记，不带用户看到的七天范围；[Worker 保存](https://github.com/rainy256/qidongapp/blob/d95e057e88de4ce68d5035ba8c9a09aa210082fd/product/worker/index.mjs#L123-L147)按[北京时间 06:00 划分的当前窗口](https://github.com/rainy256/qidongapp/blob/d95e057e88de4ce68d5035ba8c9a09aa210082fd/product/worker/logic.mjs#L5-L13)[计算覆盖](https://github.com/rainy256/qidongapp/blob/d95e057e88de4ce68d5035ba8c9a09aa210082fd/product/worker/weekly.mjs#L32-L36)。在 v0.1.12 和内存数据库模拟：旧窗口首日周六已单独设为空，用户只把仍在范围内的周日设为 21:00～22:00；服务端分别于 05:59:59 和 06:00:01 收到相同的时段编辑，均返回 200，日程版本由 7 变为 8。只有后一种会把提交前尚未显示的新周六写成空的单日覆盖，令该日原本由周模板生成的 21:00～23:00 消失；周模板本身未改。不同于 OPT-007 的界面收到新窗口后的草稿保护，本条是服务端解释已经发出的请求时改变了范围。未连接生产或使用真机。
+- 建议与验收：新版请求携带编辑时的七天首日。未写入的过期范围单独返回清楚的日期范围冲突，不把版本相同误判为能保存。重新读取新窗口后保留仍适用的草稿与基础版本，新增日期取服务端当前日程，让用户复核再提交；仅日期范围变化时允许同一版本重载，不走必须提升版本的跨设备冲突路径。保留旧 APK 接口及已成功操作的原编号安全重试。回归跨 06:00 到达、首日有和没有时段、新进日期继承模板、全部没空、正常保存与已成功写入后的重试；拒绝情形不得写入或吞掉仍有效的草稿。
+
+### OPT-029 · 账号设置读取失败后可原地重试
+
+- 类别：账号可用性；优先级：P2；状态：建议实施（正式 APK 网页资源离线 DOM 复现，未真机）。
+- 依据：[首次读取账号设置](https://github.com/rainy256/qidongapp/blob/d95e057e88de4ce68d5035ba8c9a09aa210082fd/product/account.tsx#L60-L85)失败时只记录提示，[未加载状态](https://github.com/rainy256/qidongapp/blob/d95e057e88de4ce68d5035ba8c9a09aa210082fd/product/account.tsx#L186-L193)仍显示正在读取，账号区的[刷新按钮](https://github.com/rainy256/qidongapp/blob/d95e057e88de4ce68d5035ba8c9a09aa210082fd/product/account.tsx#L313-L329)要等有数据才显示；[顶部刷新](https://github.com/rainy256/qidongapp/blob/d95e057e88de4ce68d5035ba8c9a09aa210082fd/product/main.tsx#L362-L366)不会重读账号。用 v0.1.12 网页资源模拟首次账号请求返回 503：「账号与设备」同时显示「正在读取账号设置…」和「无法读取账号设置，请刷新重试。」恢复模拟接口后，点顶部「刷新数据」成功重读小队，但账号请求次数不变；切到首页再回「我的」才重新读取并显示口令设置。未访问真实账号，也未执行口令或设备操作。
+- 建议与验收：把读取中、失败与成功分开，失败时在账号区提供「重试」。同一会话内用当前凭据重新读取账号，成功清除错误，重复点击不并发，切换会话后丢弃旧读取结果。验收首次 503 后原地重试成功、重试仍失败时可再次操作、正常读取和设备刷新不退化。不更改认证、口令或会话撤销规则。
+
 ## 更新记录
 
 - 2026-11-27：初始化建议池；来源为 v0.1.7 的既有代码审核及 CI 结果。本轮未另行联网研究，也未执行新的真机测试。
@@ -281,3 +295,5 @@
 - 2026-11-29：定期巡检 main `f180a7d` 与 v0.1.12，交叉核对并新增 OPT-026。仅运行正式 APK 网页资源的离线 DOM 模拟；本次只更新建议文档，未改应用、接触生产数据或发布 APK。
 
 - 2026-11-29：定期巡检 main `e29f3fe` 与 v0.1.12，离线测算并交叉核对深色主按钮配色，新增 OPT-027。本次只更新建议文档，未改应用代码、接触生产数据、运行真机或发布 APK。
+
+- 2026-11-29：定期巡检 main `d95e057` 与 v0.1.12，交叉核对并新增 OPT-028、OPT-029。仅运行正式 APK 网页资源的离线 DOM 与内存数据库/Worker 测试；本次只更新建议文档，未改应用代码、访问生产数据或发布 APK。
