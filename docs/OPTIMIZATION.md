@@ -50,6 +50,8 @@
 | OPT-031 | 预约反馈 | P2 | 预约发起成功后给出明确回执 | 建议实施（正式 APK 网页资源和隔离 Worker 复现） |
 | OPT-032 | 预约草稿 | P2 | Android 返回时保护未提交的预约草稿 | 建议实施（正式 APK 网页资源离线复现） |
 | OPT-033 | 通知导航 | P2 | 不让较早的冷启动通知覆盖后来点击 | 建议实施（正式 APK 网页资源和模拟原生桥复现） |
+| OPT-034 | 免打扰设置 | P2 | 防止未改动的免打扰选项覆盖另一设备的新设置 | 建议实施（正式 APK 网页资源和隔离 Worker 复现） |
+| OPT-035 | 通知验证 | P2 | 更换推送绑定后区分旧测试和当前验证状态 | 建议实施（正式 APK 网页资源和隔离 Worker 复现） |
 
 
 ## 建议详情
@@ -294,6 +296,18 @@
 - 依据：[客户端同时接收事件与冷启动地址](https://github.com/rainy256/qidongapp/blob/c5fff77b3ecf19fe1b557a776e0602dfd9efe217/product/main.tsx#L442-L467)，[两者都会改变当前目标](https://github.com/rainy256/qidongapp/blob/c5fff77b3ecf19fe1b557a776e0602dfd9efe217/product/main.tsx#L368-L407)。锁定的 Capacitor 7.0.1 [桥接初始化](https://github.com/ionic-team/capacitor/blob/7.0.1/android/capacitor/src/main/java/com/getcapacitor/Bridge.java#L225-L231)会保存首次地址，[Activity 启动](https://github.com/ionic-team/capacitor/blob/7.0.1/android/capacitor/src/main/java/com/getcapacitor/BridgeActivity.java#L45-L52)也会派发初始 Intent；[原生插件](https://github.com/ionic-team/capacitor/blob/7.0.1/android/capacitor/src/main/java/com/getcapacitor/Plugin.java#L661-L675)可缓存未有监听器时的事件，[注册后依次补发](https://github.com/ionic-team/capacitor/blob/7.0.1/android/capacitor/src/main/java/com/getcapacitor/Plugin.java#L707-L735)，[App 插件 7.0.0](https://github.com/ionic-team/capacitor-plugins/blob/%40capacitor/app%407.0.0/app/android/src/main/java/com/capacitorjs/plugins/app/AppPlugin.java#L90-L132)的冷启动查询仍返回首次地址。在 v0.1.12 模拟原生桥：先进入日程地址 A，再点消息地址 B，先后送达 A、B 事件；冷启动查询随后返回 A，最后停在日程而非消息。模拟中即使消息页已经渲染，晚到的 A 也会把它跳回日程。只有 A、或 A 查询先于 B 事件的对照均能打开正确目标。未使用真机或发送通知，不推断发生频率。
 - 建议与验收：只在没有已接收的有效更新目标时用冷启动查询兜底；更晚的有效通知或用户主动切页不能被旧查询结果改写。只去重本次启动的重复传递，不阻止之后主动点击同一地址。覆盖单个冷启动链接、两次连续点击、等待本机会话时收到新链接、已显示新页面后迟到的冷启动结果及无效链接；保持旧通知地址、正常登录和页面跳转兼容。
 
+### OPT-034 · 防止未改动的免打扰选项覆盖另一设备的新设置
+
+- 类别：免打扰设置；优先级：P2；状态：建议实施（正式 APK 网页资源和隔离 Worker 复现）。
+- 依据：[初次读取](https://github.com/rainy256/qidongapp/blob/03e7b42e096ab508c9f7924749b288f1c2a50f75/product/features.tsx#L73-L86)同时更新保存状态和两个时段选项，但[测试通知轮询](https://github.com/rainy256/qidongapp/blob/03e7b42e096ab508c9f7924749b288f1c2a50f75/product/features.tsx#L110-L125)只更新保存状态，[设置表单](https://github.com/rainy256/qidongapp/blob/03e7b42e096ab508c9f7924749b288f1c2a50f75/product/features.tsx#L343-L431)允许未编辑的旧选项重新提交，[Worker](https://github.com/rainy256/qidongapp/blob/03e7b42e096ab508c9f7924749b288f1c2a50f75/product/worker/index.mjs#L78-L81)会保存收到的时段。用 v0.1.12 网页资源及内存数据库，模拟同一成员的两个独立会话：设备 B 将 22:30～07:00 改为 23:30～08:30 并保存成功；设备 A 的测试状态轮询已读到新时段、徽标随之更新，但没有编辑过的两个选项仍显示旧值。此时手动点「保存免打扰」返回 200 并把服务端写回 22:30～07:00。不是轮询自动写入；测试只预置一条排队任务，未发送通知、读取生产数据或使用真机。
+- 建议与验收：未编辑的选项随已读取的新设置更新，并禁用未作修改的保存；正在编辑时保留草稿，若读取到另一设备的新设置，展示差异并要求复核，不静默覆盖任何一方。覆盖两个会话、干净和有草稿两种状态、正常修改及关闭免打扰，保持北京时间与跨午夜时段含义。不要为保持一致而自动提交设置。
+
+### OPT-035 · 更换推送绑定后区分旧测试和当前验证状态
+
+- 类别：通知验证；优先级：P2；状态：建议实施（正式 APK 网页资源和隔离 Worker 复现）。
+- 依据：[更换绑定](https://github.com/rainy256/qidongapp/blob/03e7b42e096ab508c9f7924749b288f1c2a50f75/product/worker/index.mjs#L68-L74)保存新凭证，[读取推送配置](https://github.com/rainy256/qidongapp/blob/03e7b42e096ab508c9f7924749b288f1c2a50f75/product/worker/index.mjs#L42-L49)仍按成员返回最近一次测试、没有区分绑定。[界面更新绑定回执](https://github.com/rainy256/qidongapp/blob/03e7b42e096ab508c9f7924749b288f1c2a50f75/product/features.tsx#L137-L143)和[测试状态](https://github.com/rainy256/qidongapp/blob/03e7b42e096ab508c9f7924749b288f1c2a50f75/product/features.tsx#L324-L339)也未区分。用 v0.1.12 和隔离 Worker 模拟：绑定测试凭证 A 后发起一次测试，让模拟服务受理，再点「我确认手机已收到」；更换为测试凭证 B，数据库已保存新绑定，B 没有发起测试。页面显示「绑定已保存」的同时仍显示旧测试「你已确认收到」，切出再进入、重新读取后仍是同一条旧测试。历史记录本身没有错，但界面没有说明它不代表当前绑定已验证。未使用真实凭证、真机或真实通知服务。
+- 建议与验收：按实际发送所用的绑定区分当前测试与历史测试；更换后清楚标明当前绑定未测试，旧记录可保留并标注属于旧绑定。继续区分「提供方已受理」和「手机实际收到」，不自动发送、不给旧结果重新贴到新绑定、不回显或重置凭证。覆盖 A 已确认后更换为 B、B 未测试、B 后续单独测试与确认，以及旧测试迟到/重新进入设置；保留现有绑定和旧 APK 的响应兼容。
+
 ## 更新记录
 
 - 2026-11-27：初始化建议池；来源为 v0.1.7 的既有代码审核及 CI 结果。本轮未另行联网研究，也未执行新的真机测试。
@@ -329,3 +343,5 @@
 - 2026-11-29：定期巡检 main `aa20432` 与 v0.1.12，交叉核对并新增 OPT-030、OPT-031。只运行正式 APK 网页资源、隔离网关、Worker 和内存数据库测试；本次仅更新建议文档，未修改应用、接触生产数据或发布 APK。
 
 - 2026-11-29：定期巡检 main `c5fff77` 与 v0.1.12，交叉核对并新增 OPT-032、OPT-033。仅运行正式 APK 网页资源和本地模拟返回/原生桥测试；本次只更新建议文档，未改应用、接触生产数据、发送通知或发布 APK。
+
+- 2026-11-29：定期巡检 main `03e7b42` 与 v0.1.12，交叉核对并新增 OPT-034、OPT-035。仅运行正式 APK 网页资源、隔离 Worker/内存数据库和模拟通知服务测试；本次只更新建议文档，未改应用、接触生产数据、发送真实通知或发布 APK。
