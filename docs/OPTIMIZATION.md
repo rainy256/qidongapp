@@ -48,6 +48,8 @@
 | OPT-029 | 账号可用性 | P2 | 账号设置读取失败后可原地重试 | 建议实施（正式 APK 网页资源离线复现） |
 | OPT-030 | 可喊状态 | P1 | 弱网重试不重复延长可喊时限 | 建议实施（正式 APK 网页资源和隔离 Worker 复现） |
 | OPT-031 | 预约反馈 | P2 | 预约发起成功后给出明确回执 | 建议实施（正式 APK 网页资源和隔离 Worker 复现） |
+| OPT-032 | 预约草稿 | P2 | Android 返回时保护未提交的预约草稿 | 建议实施（正式 APK 网页资源离线复现） |
+| OPT-033 | 通知导航 | P2 | 不让较早的冷启动通知覆盖后来点击 | 建议实施（正式 APK 网页资源和模拟原生桥复现） |
 
 
 ## 建议详情
@@ -280,6 +282,18 @@
 - 依据：[预约表单提交](https://github.com/rainy256/qidongapp/blob/aa204327c7b3ff6f2bf2a70d8363bba1f53d612a/product/features.tsx#L553-L583)成功后只清理冲突提示标志，[收到的预约进入本地列表](https://github.com/rainy256/qidongapp/blob/aa204327c7b3ff6f2bf2a70d8363bba1f53d612a/product/confirmed-write.ts#L16-L23)后，表单仍用原时段做[重叠检查并显示告警](https://github.com/rainy256/qidongapp/blob/aa204327c7b3ff6f2bf2a70d8363bba1f53d612a/product/features.tsx#L715-L748)。用 v0.1.12 网页资源与内存数据库模拟创建 21:00～22:30，[Worker](https://github.com/rainy256/qidongapp/blob/aa204327c7b3ff6f2bf2a70d8363bba1f53d612a/product/worker/reservations.mjs#L35-L44)返回 201、只创建一条预约，下方卡片正确显示「待确认」。但表单没有明确的成功回执，立即以「这个时间已有预约」告警并禁用提交；此处的「查看该预约」定位的就是刚创建的卡片。不是重复写入或服务端拒绝。本次未访问生产或发送真实提醒。
 - 建议与验收：仅在收到成功回执时提示「已发起预约，待队友确认」，提供由用户主动点击的「查看预约」定位到回执对应的卡片。可保留该时段不可重复提交的约束，但不要把刚完成的提交只表现为冲突。回归正常成功（一次请求、一条记录、状态正确）、真实时段冲突、回执不明确或失败；不覆盖等待回执期间开始的新编辑，不误报成功，不强制滚动或自动再次提交。
 
+### OPT-032 · Android 返回时保护未提交的预约草稿
+
+- 类别：预约草稿；优先级：P2；状态：建议实施（正式 APK 网页资源和模拟返回事件验证，未真机）。
+- 依据：[Android 返回事件](https://github.com/rainy256/qidongapp/blob/c5fff77b3ecf19fe1b557a776e0602dfd9efe217/product/main.tsx#L443-L459)默认从日程返回首页，切走会卸载[预约表单](https://github.com/rainy256/qidongapp/blob/c5fff77b3ecf19fe1b557a776e0602dfd9efe217/product/main.tsx#L1089-L1106)，其[草稿字段](https://github.com/rainy256/qidongapp/blob/c5fff77b3ecf19fe1b557a776e0602dfd9efe217/product/features.tsx#L487-L503)只存在组件内。在 v0.1.12 网页资源中模拟 Capacitor 返回事件：填好自定义游戏名、次日 21:00 和 2.5 小时但未提交，返回首页无确认；再进日程，游戏、日期、时间和时长均回到默认，原草稿不见。相同事件在[单日日程编辑器有未保存修改时](https://github.com/rainy256/qidongapp/blob/c5fff77b3ecf19fe1b557a776e0602dfd9efe217/product/components/ScheduleEditor.tsx#L415-L442)会提示是否放弃。测试没有发送任何预约请求，不涉及服务端已保存的数据。不同于 OPT-018 的新建与改期串用同一草稿。
+- 建议与验收：按成员隔离并在同一登录会话内保留未提交的预约草稿，或返回前让用户明确确认放弃。验证返回首页再进入时保留原输入或有明确放弃选择，换账号不带入前一成员草稿，已过时间和重叠检查照常生效，不改变无草稿时的正常返回、不自动提交。无需持久保存。
+
+### OPT-033 · 不让较早的冷启动通知覆盖后来点击
+
+- 类别：通知导航；优先级：P2；状态：建议实施（正式 APK 网页资源和模拟原生桥复现，未做真机通知验证）。
+- 依据：[客户端同时接收事件与冷启动地址](https://github.com/rainy256/qidongapp/blob/c5fff77b3ecf19fe1b557a776e0602dfd9efe217/product/main.tsx#L442-L467)，[两者都会改变当前目标](https://github.com/rainy256/qidongapp/blob/c5fff77b3ecf19fe1b557a776e0602dfd9efe217/product/main.tsx#L368-L407)。锁定的 Capacitor 7.0.1 [桥接初始化](https://github.com/ionic-team/capacitor/blob/7.0.1/android/capacitor/src/main/java/com/getcapacitor/Bridge.java#L225-L231)会保存首次地址，[Activity 启动](https://github.com/ionic-team/capacitor/blob/7.0.1/android/capacitor/src/main/java/com/getcapacitor/BridgeActivity.java#L45-L52)也会派发初始 Intent；[原生插件](https://github.com/ionic-team/capacitor/blob/7.0.1/android/capacitor/src/main/java/com/getcapacitor/Plugin.java#L661-L675)可缓存未有监听器时的事件，[注册后依次补发](https://github.com/ionic-team/capacitor/blob/7.0.1/android/capacitor/src/main/java/com/getcapacitor/Plugin.java#L707-L735)，[App 插件 7.0.0](https://github.com/ionic-team/capacitor-plugins/blob/%40capacitor/app%407.0.0/app/android/src/main/java/com/capacitorjs/plugins/app/AppPlugin.java#L90-L132)的冷启动查询仍返回首次地址。在 v0.1.12 模拟原生桥：先进入日程地址 A，再点消息地址 B，先后送达 A、B 事件；冷启动查询随后返回 A，最后停在日程而非消息。模拟中即使消息页已经渲染，晚到的 A 也会把它跳回日程。只有 A、或 A 查询先于 B 事件的对照均能打开正确目标。未使用真机或发送通知，不推断发生频率。
+- 建议与验收：只在没有已接收的有效更新目标时用冷启动查询兜底；更晚的有效通知或用户主动切页不能被旧查询结果改写。只去重本次启动的重复传递，不阻止之后主动点击同一地址。覆盖单个冷启动链接、两次连续点击、等待本机会话时收到新链接、已显示新页面后迟到的冷启动结果及无效链接；保持旧通知地址、正常登录和页面跳转兼容。
+
 ## 更新记录
 
 - 2026-11-27：初始化建议池；来源为 v0.1.7 的既有代码审核及 CI 结果。本轮未另行联网研究，也未执行新的真机测试。
@@ -313,3 +327,5 @@
 - 2026-11-29：定期巡检 main `d95e057` 与 v0.1.12，交叉核对并新增 OPT-028、OPT-029。仅运行正式 APK 网页资源的离线 DOM 与内存数据库/Worker 测试；本次只更新建议文档，未改应用代码、访问生产数据或发布 APK。
 
 - 2026-11-29：定期巡检 main `aa20432` 与 v0.1.12，交叉核对并新增 OPT-030、OPT-031。只运行正式 APK 网页资源、隔离网关、Worker 和内存数据库测试；本次仅更新建议文档，未修改应用、接触生产数据或发布 APK。
+
+- 2026-11-29：定期巡检 main `c5fff77` 与 v0.1.12，交叉核对并新增 OPT-032、OPT-033。仅运行正式 APK 网页资源和本地模拟返回/原生桥测试；本次只更新建议文档，未改应用、接触生产数据、发送通知或发布 APK。
