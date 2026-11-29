@@ -18,12 +18,14 @@ import '../src/original/styles/global.css';
 import './product.css';
 import { AccountPanel } from './account';
 import { HomeView } from './components/HomeView';
+import { SecureSessionStartup, type StartupStorage } from './components/SecureSessionStartup';
 import { MessagesView } from './components/MessagesView';
-import { ScheduleEditor } from './components/ScheduleEditor';
+import { ScheduleEditor, type ScheduleSaveError } from './components/ScheduleEditor';
 import { PushSettings, ReservationPanel, VersionSettings, WeeklyTemplate } from './features';
 import { createRefreshGate } from './refresh-gate.mjs';
 import { createRefreshLoop } from './refresh-loop.mjs';
 import { applyConfirmedWrite, type WriteResult } from './confirmed-write';
+import { createReservationActionAttempts, isReservationActionPath } from './reservation-action-attempts.mjs';
 import { NetworkDiagnostics, NetworkMeasurement } from './network-diagnostics';
 import { SuggestionBox } from './components/SuggestionBox';
 import { errorDetails, flushFeedback, queueFeedback } from './feedback';
@@ -43,8 +45,7 @@ import {
 
 const apiBase = (import.meta.env.VITE_APP_API || 'https://qidong.apexdaishi.xyz/app-api').replace(/\/$/, '');
 
-const SecureSession = registerPlugin<{
-  get(): Promise<{ token?: string }>;
+const SecureSession = registerPlugin<StartupStorage & {
   set(input: { token: string }): Promise<void>;
   clear(): Promise<void>;
 }>('SecureSession');
@@ -62,10 +63,8 @@ const MEMBER_ROLE_LABELS: Record<string, string> = {
   m3: '成员三',
 };
 
-function AppMain() {
+export function AppMain() {
   const [token, setToken] = useState<string | null>(null);
-  const [bootRetry, setBootRetry] = useState(0);
-  const [bootFailed, setBootFailed] = useState(false);
   const [initial, setInitial] = useState(true);
   const [activation, setActivation] = useState('');
   const [showActivation, setShowActivation] = useState(false);
@@ -92,7 +91,7 @@ function AppMain() {
   const [focusReservation, setFocusReservation] = useState<string | null>(null);
   const [reservationDraft, setReservationDraft] = useState<ReservationDraft | null>(null);
   const [reservationNotice, setReservationNotice] = useState('');
-  const [saveError, setSaveError] = useState<{ message: string; isConflict: boolean } | null>(null);
+  const [saveError, setSaveError] = useState<ScheduleSaveError | null>(null);
   const [nudgeCooldowns, setNudgeCooldowns] = useState<Record<string, number>>({});
 
   const requestSerial = useRef(0); // session generation, not polling generation
@@ -100,6 +99,7 @@ function AppMain() {
   const [diagnostics, setDiagnostics] = useState<{ report: NetworkMeasurement; active: boolean } | null>(null);
   const refreshGate = useRef(createRefreshGate());
   const refreshLoop = useRef<ReturnType<typeof createRefreshLoop> | null>(null);
+  const lastReadScheduleRevision = useRef<number | undefined>(undefined);
   const session = useRef<string | null>(null);
   const feedbackOwner = useRef<{token: string; id: string} | null>(null);
   const confirmedReadsRef = useRef<{
@@ -123,6 +123,7 @@ function AppMain() {
   const focusInviteRef = useRef<string | null>(focusInvite);
   const pending = useRef<{ key: string; id: string } | null>(null);
   const pendingSchedule = useRef<{ key: string; id: string } | null>(null);
+  const reservationAttempts = useRef(createReservationActionAttempts());
   const actionLock = useRef(false);
   const lastServerNickname = useRef<string>('');
   const pageRef = useRef<Page>(page);
@@ -130,7 +131,9 @@ function AppMain() {
 
   const advanceSessionGeneration = useCallback(() => {
     feedbackOwner.current = null;
+    lastReadScheduleRevision.current = undefined;
     const nextGeneration = ++requestSerial.current;
+    reservationAttempts.current.clear();
     confirmedReadsRef.current = {
       generation: nextGeneration,
       messages: new Map(),
@@ -237,30 +240,11 @@ function AppMain() {
     focusInviteRef.current = focusInvite;
   }, [focusInvite]);
 
-  useEffect(() => {
-    let gone = false;
-    (async () => {
-      try {
-        if (Capacitor.isNativePlatform()) {
-          const r = await SecureSession.get();
-          if (!gone && r.token) {
-            session.current = r.token;
-            setToken(r.token);
-          }
-        }
-      } catch {
-        if (!gone) {
-          setBootFailed(true);
-          setError('安全存储无法读取，请联系管理员。');
-        }
-      } finally {
-        if (!gone) setInitial(false);
-      }
-    })();
-    return () => {
-      gone = true;
-    };
-  }, [bootRetry]);
+  const finishStartup = useCallback((next: string | null) => {
+    session.current = next;
+    setToken(next);
+    setInitial(false);
+  }, []);
 
   const refresh = useCallback(async (afterCurrent = false): Promise<boolean> => {
     const t = session.current;
@@ -282,6 +266,9 @@ function AppMain() {
         (startedAt) => { requestStartedAt = startedAt; },
       );
       if (signal.aborted || id !== requestSerial.current || session.current !== t) return false;
+      // Record what the accepted network read actually reported, before React
+      // merges and renders it. This also works for a coalesced general refresh.
+      lastReadScheduleRevision.current = data.members.find(m => m.id === data.me.id)?.schedule_revision;
       if (run && measurement.current === run) run.finish('read', started, true, backup);
       feedbackOwner.current = {token: t, id: data.me.id};
       void flushFeedback(apiBase, t, data.me.id);
@@ -362,6 +349,15 @@ function AppMain() {
     }
     }, afterCurrent);
   }, [advanceSessionGeneration, flushPendingReadRetries, resetNavigationFocus]);
+
+  const reloadSchedule = useCallback(async (rejectedRevision?: number) => {
+    const generation = requestSerial.current;
+    const t = session.current;
+    if (!t || !(await refresh(true)) || generation !== requestSerial.current || t !== session.current) return false;
+    const revision = lastReadScheduleRevision.current;
+    if (typeof revision !== 'number' || !Number.isSafeInteger(revision)) return false;
+    return rejectedRevision === undefined || revision > rejectedRevision ? { revision } : false;
+  }, [refresh]);
 
   async function manualRefresh() {
     setManualRefreshPending(true);
@@ -628,9 +624,17 @@ function AppMain() {
       const scheduleWrite = path === '/api/schedule';
       const attempt = scheduleWrite ? pendingSchedule : pending;
       const key = requestSerial.current + path + JSON.stringify(input);
-      if (!attempt.current || attempt.current.key !== key) {
+      const reservationAttempt = versioned && isReservationActionPath(path)
+        ? reservationAttempts.current.begin(path, input)
+        : null;
+      if (!reservationAttempt && (!attempt.current || attempt.current.key !== key)) {
         attempt.current = { key, id: crypto.randomUUID() };
       }
+      const mutation = reservationAttempt?.id ?? attempt.current?.id;
+      const finishAttempt = () => {
+        if (reservationAttempt) reservationAttempt.finish();
+        else if (attempt.current?.key === key) attempt.current = null;
+      };
       const run = scheduleWrite ? measurement.current : null;
       const started = performance.now();
       const writeSession = session.current;
@@ -638,10 +642,10 @@ function AppMain() {
       try {
         const result = await apiRequest<WriteResult>(apiBase, path, writeSession, {
           ...input,
-          ...(versioned ? { mutation: attempt.current.id } : {}),
+          ...(versioned ? { mutation } : {}),
         });
-        attempt.current = null;
         if (generation !== requestSerial.current || writeSession !== session.current) return false;
+        finishAttempt();
         if (run && measurement.current === run) run.finish('save', started, true);
         refreshGate.current.invalidate(generation);
         setSnap(old => old && applyConfirmedWrite(old, path, input, result));
@@ -653,23 +657,22 @@ function AppMain() {
         if (run && measurement.current === run) run.finish('save', started, false, false, e);
         if (scheduleWrite) {
           const rejected = e instanceof ApiError && e.status < 500 && e.status !== 408;
-          const conflict = e instanceof ApiError && e.status === 409;
+          const rejectedRevision = e instanceof ApiError && e.status === 409 &&
+            'revision' in input && typeof input.revision === 'number' ? input.revision : null;
           const reportId = memberId && !rejected
             ? queueFeedback(apiBase, writeSession, memberId, errorDetails('save_schedule', e, started))
             : null;
           const detail = formatErrorMessage(e);
           const message = rejected ? detail + '。本次修改未保存。' : detail + '。尚未收到保存确认，可再次点保存。';
-          setSaveError({
-            message: conflict ? '日程已在另一设备更新，请拉取最新日程。'
-              : message + '草稿已保留。' + (reportId ? '反馈编号 ' + reportId : ''),
-            isConflict: conflict,
-          });
-          if (rejected) attempt.current = null;
+          setSaveError(rejectedRevision === null
+            ? { message: message + '草稿已保留。' + (reportId ? '反馈编号 ' + reportId : ''), isConflict: false }
+            : { message: '日程已在另一设备更新，请拉取最新日程。', isConflict: true, rejectedRevision });
+          if (rejected) finishAttempt();
           return false;
         }
         setError(formatErrorMessage(e));
         if (e instanceof ApiError && e.status < 500) {
-          attempt.current = null;
+          if (!reservationAttempt || e.status !== 408) finishAttempt();
           if (e.status === 409) {
             refreshGate.current.invalidate(generation);
             void refresh();
@@ -835,37 +838,7 @@ function AppMain() {
   }
 
   if (initial) {
-    return (
-      <main className="appShell">
-        <section className="paper emptyState">
-          <p className="emptyStateTitle">正在读取安全身份…</p>
-        </section>
-      </main>
-    );
-  }
-
-  if (bootFailed) {
-    return (
-      <main className="appShell">
-        <section className="paper">
-          <h1 className="brandTitle">启动！</h1>
-          <p role="alert" className="warning">
-            {error}
-          </p>
-          <button
-            type="button"
-            className="btnPrimary"
-            onClick={() => {
-              setBootFailed(false);
-              setInitial(true);
-              setBootRetry((n) => n + 1);
-            }}
-          >
-            重新连接
-          </button>
-        </section>
-      </main>
-    );
+    return <SecureSessionStartup storage={Capacitor.isNativePlatform() ? SecureSession : null} onReady={finishStartup} />;
   }
 
   if (!token) {
@@ -1099,21 +1072,22 @@ function AppMain() {
               isSaving={busy && busyKey === 'save-schedule'}
               saveError={saveError}
               onSave={saveSchedule}
-              onRefreshLatest={refresh}
+              onRefreshLatest={reloadSchedule}
               onClearError={() => setSaveError(null)}
               onExitToHome={exitToHome}
             />
           )}
+          {/* Like the daily editor, keep the member's weekly draft across tab and notification navigation. */}
+          <WeeklyTemplate
+            key={'weekly-' + snap.me.id}
+            visible={page === 'schedule'}
+            member={snap.members.find((m) => m.id === snap.me.id)!}
+            now={snap.now}
+            busy={busy}
+            write={write}
+          />
           {page === 'schedule' && (
             <>
-              <WeeklyTemplate
-                key={snap.me.id}
-                member={snap.members.find((m) => m.id === snap.me.id)!}
-                now={snap.now}
-                busy={busy}
-                write={write}
-              />
-
               <ReservationPanel
                 draft={reservationDraft}
                 onDraftConsumed={() => setReservationDraft(null)}
@@ -1290,4 +1264,5 @@ function AppMain() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<AppMain />);
+const appRoot = document.getElementById('root');
+if (appRoot) createRoot(appRoot).render(<AppMain />);

@@ -3,7 +3,7 @@ import { apiRequest } from '../types';
 import { apiEndpoint, bearerAuth, fetchWithTimeout } from '../http';
 import { applyConfirmedWrite } from '../confirmed-write';
 import { readSquadState } from '../state-read';
-import type { Snapshot, Invite } from '../types';
+import type { Snapshot, Invite, Reservation } from '../types';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -296,4 +296,16 @@ describe('APK HTTP transport', () => {
     expect(snapshot.invites).toEqual([]);
     expect(applyConfirmedWrite(confirmed, '/api/invites/i/reply', {}, {invite:{...invite, revision:1,r2:'pending'}}).invites).toEqual([invite]);
   });
+  it('keeps a newer reservation after recovering an older successful write receipt', () => {
+    const latest: Reservation = {
+      id:'r',creator:'m1',game:'apex',title:'test',from_slot:50,to_slot:52,
+      state:'cancelled',r1:1,r2:0,r3:0,revision:5,
+    };
+    const snapshot: Snapshot = {me:{id:'m1',nickname:'test'},members:[],invites:[],messages:[],
+      reservations:[latest],reservationMessages:[],nudges:[],now:1};
+    const originalReceipt: Reservation = {...latest,state:'pending',r2:1,revision:4};
+    expect(applyConfirmedWrite(snapshot, '/api/reservations/r/confirm', {revision:3},
+      {reservation:originalReceipt}).reservations).toEqual([latest]);
+  });
+
 });

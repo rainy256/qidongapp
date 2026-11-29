@@ -40,17 +40,17 @@
 在仓库根目录使用 Node.js 22 和 Python 3 运行：
 
 ```sh
-npm install
+npm ci
 npm run test:product    # 产品测试，含数据库迁移与请求处理
 npm run build:product   # 构建 APK 内嵌前端，输出到 dist-product/
 npm run build:worker    # 在本地打包 Worker
 ```
 
-构建调试 APK 还需要 JDK 21 和 Android SDK 35。生成 Android 工程、应用原生补丁及运行 Gradle 的完整命令见[产品构建工作流](.github/workflows/product-check.yml)。
+完整原生密钥测试请准备 JDK 21；构建调试 APK 还需要 Android SDK 35。生成 Android 工程、应用原生补丁及运行 Gradle 的完整命令见[产品构建工作流](.github/workflows/product-check.yml)。
 
 ## 发布与维护
 
-- **签名与发布**：[候选版工作流](.github/workflows/android-candidate.yml)读取 `product/CANDIDATE_VERSION`，与上一正式包比对签名、包名和版本号，生成验收包。在 `main` 更新 `product/RELEASE_VERSION` 会触发[正式发布工作流](.github/workflows/android-release.yml)，将签名 APK 和 SHA-256 校验文件上传到 GitHub Releases。
+- **签名与发布**：先用 [候选版工作流](.github/workflows/android-candidate.yml) 生成签名 APK 并完成真机验收。把验收记录中的候选运行编号和 APK 摘要写入 `product/RELEASE_CANDIDATE.json`，与 `product/RELEASE_VERSION` 一起提交，再由[正式工作流](.github/workflows/android-release.yml)校验并发布同一 APK。具体步骤见[维护指南](docs/PRODUCT.md#android-签名候选包与正式发布)。
 - **后端与通知**：APK 通过 `/app-api/` 访问后端。通知保留 `/game/:id` 和 `/open/:page` 两类 HTTPS 跳转入口。部署、账号和推送配置见[产品文档](docs/PRODUCT.md)。
 - **现行维护**：[正式 Android 版维护指南](docs/PRODUCT.md) · [真机验收模板](docs/DEVICE_CHECK.md) · [优化建议与实施状态](docs/OPTIMIZATION.md)。
 - **历史资料**：[第一阶段交接](docs/HANDOFF.md)、[设备兼容性探针](docs/PROBE.md)和[旧网页项目快照](https://github.com/rainy256/qidong/tree/b318ce568e217eb757dd5ff15f94df42e292636e)仅供追溯，不是当前 APK 的安装或部署步骤。

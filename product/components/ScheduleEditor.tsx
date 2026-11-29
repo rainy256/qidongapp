@@ -35,6 +35,10 @@ type DraftSegment = {
   to: Slot | null;
 };
 
+export type ScheduleSaveError =
+  | { message: string; isConflict: false }
+  | { message: string; isConflict: true; rejectedRevision: number };
+
 type ScheduleEditorProps = Readonly<{
   visible: boolean;
   isDirty: boolean;
@@ -44,9 +48,9 @@ type ScheduleEditorProps = Readonly<{
   earliestStart: Slot;
   overrideDays?: readonly number[];
   isSaving: boolean;
-  saveError: { message: string; isConflict: boolean } | null;
+  saveError: ScheduleSaveError | null;
   onSave: (answer: Answer, revision: number, unavailable: boolean) => Promise<boolean>;
-  onRefreshLatest: () => Promise<boolean>;
+  onRefreshLatest: (rejectedRevision?: number) => Promise<{ revision: number } | false>;
   onClearError: () => void;
   onExitToHome?: () => void;
 }>;
@@ -141,7 +145,8 @@ export function ScheduleEditor({
   const draftRevision = useRef<number | null>(null);
   const [confirmReload, setConfirmReload] = useState(false);
   const [pendingDiscard, setPendingDiscard] = useState<'cancel' | 'home' | null>(null);
-  const [reloading, setReloading] = useState(false);
+  const [reloadTarget, setReloadTarget] = useState<number | 'reading' | null>(null);
+  const reloading = reloadTarget !== null;
 
   const [windowNotice, setWindowNotice] = useState('');
   const [reviewUnavailable, setReviewUnavailable] = useState(false);
@@ -477,22 +482,38 @@ export function ScheduleEditor({
 
   const reloadDraft = async () => {
     if (reloading || isSaving) return;
-    setReloading(true);
-    try {
-      if (await onRefreshLatest()) {
-        draftRevision.current = null;
-        lastSyncedKey.current = '';
-        setIsDirty(false);
-        setPendingDiscard(null);
-        setWindowNotice('');
-        setReviewUnavailable(false);
-        setReplacement(null);
-        setValidationMsg(null);
-        setConfirmReload(false);
-        onClearError();
-      } else { setConfirmReload(false); setValidationMsg('未能拉取最新日程，草稿仍保留，请重试。'); }
-    } finally { setReloading(false); }
+    setReloadTarget('reading');
+    const result = await onRefreshLatest(saveError?.isConflict ? saveError.rejectedRevision : undefined)
+      .catch(() => false as const);
+    if (result) {
+      setReloadTarget(result.revision);
+    } else {
+      setConfirmReload(false);
+      setValidationMsg('未能拉取最新日程，草稿仍保留，请重试。');
+      setReloadTarget(null);
+    }
   };
+
+  useEffect(() => {
+    if (typeof reloadTarget !== 'number' || snapshot.viewer.mineRevision < reloadTarget) return;
+    // Keep the save controls locked until the accepted schedule is rendered.
+    // Replace the draft and unlock together so an old draft cannot use a new revision.
+    const saved = buildDraftMap(snapshot.nights, mySubmission?.answer.kind === 'available' ? mySubmission.answer.picks : []);
+    draftRevision.current = null;
+    lastSyncedKey.current = syncKey;
+    setDraftByNight(saved);
+    setDraftMode(explicitlyUnavailable || mySubmission?.answer.kind === 'unavailable' ? 'unavailable' : 'available');
+    if (!snapshot.nights.some(n => n.id === activeNightId)) setActiveNightId(snapshot.nights[0]?.id ?? '');
+    setIsDirty(false);
+    setPendingDiscard(null);
+    setWindowNotice('');
+    setReviewUnavailable(false);
+    setReplacement(null);
+    setValidationMsg(null);
+    setConfirmReload(false);
+    onClearError();
+    setReloadTarget(null);
+  }, [reloadTarget, snapshot, mySubmission, explicitlyUnavailable, activeNightId, syncKey, setIsDirty, onClearError]);
 
   const renderDayTabs = () => {
     if (!activeNight) return null;
@@ -825,7 +846,7 @@ export function ScheduleEditor({
         )}
 
         {windowNotice && <p role="status" className={styles.browserHint}>{windowNotice}</p>}
-        {reviewUnavailable && <button type="button" className={styles.refreshBtn} onClick={() => setReviewUnavailable(false)}>
+        {reviewUnavailable && <button type="button" className={styles.refreshBtn} disabled={isSaving || reloading} onClick={() => setReviewUnavailable(false)}>
           确认新范围（至 {formatNightShort(snapshot.nights[snapshot.nights.length - 1].dateKey)}）都没空
         </button>}
         {isDirty && draftRevision.current !== snapshot.viewer.mineRevision && !saveError && (
@@ -860,7 +881,7 @@ export function ScheduleEditor({
             type="button"
             className={styles.secondaryGhostBtn}
             onClick={toggleUnavailable}
-            disabled={isSaving}
+            disabled={isSaving || reloading}
           >
             {draftMode === 'unavailable' ? '改回有空' : '都没空'}
           </button>

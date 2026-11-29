@@ -1,15 +1,15 @@
 name: Signed Android release
 on:
   push:
-    tags: ['v*']
     branches: ['main']
     paths: ['product/RELEASE_VERSION']
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release version (vX.Y.Z); creates tag after successful signing'
+        description: 'Release version (vX.Y.Z) from product/RELEASE_VERSION'
         required: true
 permissions:
+  actions: read
   contents: write
 concurrency:
   group: qidongapp-release
@@ -17,7 +17,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,53 +27,31 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event.inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
         run: |
-          if [ -z "$RELEASE_TAG" ]; then
-            RELEASE_TAG="$(cat product/RELEASE_VERSION)"
-          fi
+          declared_tag="$(cat product/RELEASE_VERSION)"
+          RELEASE_TAG="${RELEASE_TAG:-$declared_tag}"
           [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test "$RELEASE_TAG" = "$declared_tag"
+          RELEASE_COMMIT="$(git rev-parse HEAD)"
+          git merge-base --is-ancestor "$RELEASE_COMMIT" refs/remotes/origin/main
           echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
-          echo "VITE_APP_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
-          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
-            test "$(git rev-list -n 1 "$RELEASE_TAG")" = "$(git rev-parse HEAD)"
-          fi
-          echo "RELEASE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
+          echo "RELEASE_COMMIT=$RELEASE_COMMIT" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
-      - name: Validate signing configuration before APK build
-        env:
-          ANDROID_SIGNING_BUNDLE: ${{ secrets.ANDROID_SIGNING_BUNDLE }}
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: python3 product/scripts/sign-release.py --check
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-      - run: npm install --no-audit --no-fund
-      - run: npm run test:product && npm run build:product
-      - run: QIDONG_PRODUCT=1 npx cap add android
-      - run: python3 scripts/patch-android.py && python3 product/android/patch-product.py && QIDONG_PRODUCT=1 npx cap sync android
-      - run: cd android && ./gradlew assembleRelease --no-daemon
-      - name: Sign and verify release APK
+      - name: Verify and stage the accepted APK without rebuilding
         env:
-          ANDROID_SIGNING_BUNDLE: ${{ secrets.ANDROID_SIGNING_BUNDLE }}
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: python3 product/scripts/sign-release.py
+          GH_TOKEN: ${{ github.token }}
+        run: python3 product/scripts/release-gate.py --tag "$RELEASE_TAG" --output "$RUNNER_TEMP/verified-release"
       - uses: actions/upload-artifact@v4
         with:
           name: qidongapp-signed
           path: |
-            qidongapp.apk
-            qidongapp.apk.sha256
+            ${{ runner.temp }}/verified-release/qidongapp.apk
+            ${{ runner.temp }}/verified-release/qidongapp.apk.sha256
           if-no-files-found: error
       - name: Publish GitHub release
         env:
@@ -83,4 +61,6 @@ jobs:
             echo 'Release already exists; refusing to replace signed assets.'
             exit 1
           fi
-          gh release create "$RELEASE_TAG" --target "$RELEASE_COMMIT" --title "启动！ $RELEASE_TAG" --generate-notes qidongapp.apk qidongapp.apk.sha256
+          python3 product/scripts/release-gate.py --tag "$RELEASE_TAG" --pin-tag-to "$RELEASE_COMMIT"
+          gh release create "$RELEASE_TAG" --verify-tag --title "启动！ $RELEASE_TAG" --generate-notes \
+            "$RUNNER_TEMP/verified-release/qidongapp.apk" "$RUNNER_TEMP/verified-release/qidongapp.apk.sha256"

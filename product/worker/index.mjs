@@ -91,7 +91,7 @@ export default {async fetch(req,env,ctx){
   if(path==='/api/reservation-messages/read'){
    await env.DB.prepare('UPDATE app_reservation_events SET read_at=COALESCE(read_at,?) WHERE id=? AND member_id=?').bind(now,String(b.id||''),me.id).run();return json({ok:true});
   }
-  if(path.startsWith('/api/reservations')){const result=await reservationApi(env,me,path,b,now);if(result.status<300)kick();return json(result.value,result.status);}
+  if(path.startsWith('/api/reservations')){const result=await reservationApi(env,me,path,b,now);if(result.status<300&&result.changed)kick();return json(result.value,result.status);}
   const nudge=path.match(/^\/api\/invites\/([0-9a-f-]{36})\/nudge$/);
   if(nudge){
    if(!MEMBER_IDS.includes(b.recipient)||b.recipient===me.id||!mutationValid(b.mutation))return json({error:'invalid_recipient'},400);

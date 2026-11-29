@@ -13,6 +13,8 @@
 2. 备份正式 D1、核对目标环境已应用的迁移，只按编号补[缺失迁移](../product/worker/migrations/)。使用版本上传时，可以先上传待发布 Worker，但在迁移完成前不要切换流量。正式部署保留现有绑定、密钥、Cron 和路由。
 3. 部署后检查 `/app-api/health` 和 `/open/schedule`，再用授权设备验证登录、日程读写和真实通知跳转。健康检查只能证明基本连通，不证明迁移、收件或推送成功。线上迁移及 Worker 版本需以实际环境核对为准。
 
+预约确认、改期和取消的可重试回执依赖 `0010_reservation_receipts.sql`。正式启用前先在备份后的正式 D1 应用该迁移，再部署 Worker；保留不发送操作编号的旧 APK 的兼容路径。
+
 ## 成员登录与推送
 
 - 登录时选择自己的固定成员身份。首次激活用管理员私下签发的激活码；已设置长期口令后可在新设备用原账号登录。旧设备仍有有效会话、但没有长期口令时，先在「我的」设置；忘记口令且无有效会话时才找管理员恢复。服务端从 Bearer 会话确定业务写入的操作者，不能由请求中的成员字段冒充。Android 会话凭证由 Keystore 保护。
@@ -27,9 +29,11 @@
 ## Android 签名、候选包与正式发布
 
 - 沿用包名 `com.rainy256.qidongapp` 和原发布证书，版本号必须递增。签名工作流优先读 `ANDROID_SIGNING_BUNDLE`（包含原 keystore 和对应密码、别名），未设置才回退旧四项 Secrets。现有项目不要重跑面向首次配置的旧 PowerShell 脚本或生成替换证书；不把凭证放进 Git 或日志。
-- 在 `main` 更新 `product/CANDIDATE_VERSION` 可触发[签名候选版](../.github/workflows/android-candidate.yml)。它核对上一正式 APK 的校验值、包名、签名及 versionCode，并在 Actions ZIP 里附 APK、SHA-256 和 `device-check.md`。候选包不发布到 Releases，不能用 debug 或探针包代替。
-- 按[真机验收模板](DEVICE_CHECK.md)从上一正式版直接覆盖，别先卸载。核对成员身份、日程与推送绑定，测试弱网、预约和前台/后台/冷启动通知跳转。有华为／卓易通设备时，单独记录其结果。签名检查、自动测试和模拟器不能代替真机。
-- 验收后在 `main` 更新 `product/RELEASE_VERSION` 触发[正式发布](../.github/workflows/android-release.yml)（也支持手动或 tag 触发）。正式流程重新构建并签名，不直接复用候选 APK，也不自动重做候选版的升级比对。发布前应对实际将分发的正式 APK 核对校验值、包名、证书和 versionCode；如需在公开前验证该二进制，须另设发布前检查步骤。公开 Release 提供直接 APK 和 SHA-256 文件；已存在的正式 Release 不覆盖。
+
+1. 在 `main` 更新 `product/CANDIDATE_VERSION`，触发[签名候选版](../.github/workflows/android-candidate.yml)。工作流核对上一正式 APK 的校验值、包名、证书和 versionCode。Actions 的 `qidongapp-signed-acceptance` ZIP 包含 APK、SHA-256 和 `device-check.md`；这一步不发布。
+2. 核对候选 APK 的摘要，按[真机验收模板](DEVICE_CHECK.md)从上一正式版直接覆盖，不先卸载。确认成员身份、日程、推送绑定、弱网、预约以及冷启动/前台/后台通知跳转；有华为／卓易通设备时单独记录。自动测试和模拟器不能代替真机。
+3. 真机通过后，把候选运行摘要或 `device-check.md` 提供的 JSON 保存到 `product/RELEASE_CANDIDATE.json`。它包含 `tag`、`candidate_run_id` 和 `apk_sha256`，不含签名密钥。与相同版本的 `product/RELEASE_VERSION` 一起提交到 `main`。若需重跑，可在 Actions 重新运行原任务，或从保留同一验收记录和版本号的 `main` 手动运行；不手工推送版本标签触发发布。
+4. [正式工作流](../.github/workflows/android-release.yml)只发布指定且通过核对的候选 APK，不重新构建或签名。它拒绝未验收的运行、构建输入变化、摘要不符、升级兼容性不符及已有正式 Release。候选产物过期或构建输入有变化时，重新生成并验收候选。正式 Release 提供 APK 直链和 SHA-256 校验文件。
 
 ## 建议信箱与设备报错
 

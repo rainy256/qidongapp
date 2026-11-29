@@ -6,7 +6,8 @@ import shutil
 root = Path("android/app/src/main")
 pkg = root / "java/com/rainy256/qidongapp"
 assert (pkg / "MainActivity.java").exists()
-shutil.copyfile("product/android/SecureSessionPlugin.java", pkg / "SecureSessionPlugin.java")
+for java_file in ("SecureSessionPlugin.java", "SessionKeyRecovery.java"):
+    shutil.copyfile(Path("product/android") / java_file, pkg / java_file)
 
 MAIN_ACTIVITY_BODY = """extends BridgeActivity {
     @Override

@@ -1,4 +1,5 @@
 import {decryptSpt} from './spt.mjs';
+import {MEMBER_IDS,replyColumn} from './logic.mjs';
 export class WxPusherProvider{
  constructor(fetcher=(...args)=>globalThis.fetch(...args)){this.fetcher=fetcher;}
  async send(spt,content,url){
@@ -11,16 +12,33 @@ export class WxPusherProvider{
  }
 }
 export function quietNow(start,end,now){if(start==null||end==null)return false;const m=Math.floor((now+28800000)/60000)%1440;return start<end?m>=start&&m<end:m>=start||m<end;}
-// A queued job is invalidated atomically by the reply trigger. Recheck
-// claimed jobs immediately before sending; a provider call already in flight
-// cannot be recalled.
 export async function arrivalCurrent(env,job,now){
  if(job.kind!=='arrival')return true;
  const n=job.member_id;
- if(!['m1','m2','m3'].includes(n))return false;
- const col='r'+n[1];
+ if(!MEMBER_IDS.includes(n))return false;
+ const col=replyColumn(n);
  const row=await env.DB.prepare('SELECT '+col+' AS reply,'+col+'_eta AS eta,'+n+'_mut AS mutation,expires_at FROM app_invites WHERE id=?').bind(job.invite_id).first();
  return !!row&&row.expires_at>now&&['5','10','30'].includes(row.reply)&&row.eta===job.due_at&&job.id==='eta:'+job.invite_id+':'+n+':'+row.mutation;
+}
+// Triggers can invalidate queued jobs, but not a claim already in progress.
+// Check the live source immediately before dispatch; an in-flight provider
+// request cannot be recalled.
+async function jobStillApplies(env,job){
+ if(job.kind==='nudge'){
+  if(!MEMBER_IDS.includes(job.member_id))return false;
+  const col=replyColumn(job.member_id);
+  const invite=await env.DB.prepare('SELECT '+col+' AS reply,expires_at FROM app_invites WHERE id=?').bind(job.invite_id).first();
+  return !!invite&&invite.expires_at>Date.now()&&!['ready','no'].includes(invite.reply);
+ }
+ if(job.kind==='reminder'){
+  // The outbox trigger records the reservation revision in this stable ID.
+  // due_at is mutable (429 retries), so it is not a version marker.
+  const parts=/^reservation:(.+):([1-9]\d*):(m[123])$/.exec(job.id);
+  if(!parts||parts[3]!==job.member_id)return false;
+  const reservation=await env.DB.prepare("SELECT revision FROM app_reservations WHERE id=? AND state='confirmed'").bind(parts[1]).first();
+  return !!reservation&&String(reservation.revision)===parts[2];
+ }
+ return arrivalCurrent(env,job,Date.now());
 }
 export async function drainPush(env,now=Date.now()){
  await env.DB.prepare("UPDATE app_push_jobs SET status='expired' WHERE status='queued' AND expires_at<=?").bind(now).run();
@@ -34,10 +52,17 @@ export async function drainPush(env,now=Date.now()){
   try{
    const pref=await env.DB.prepare('SELECT quiet_start,quiet_end FROM app_push_preferences WHERE member_id=?').bind(job.member_id).first();
    const binding=await env.DB.prepare('SELECT spt_cipher FROM app_push_bindings WHERE member_id=?').bind(job.member_id).first();
-   if(job.expires_at<=Date.now()||!await arrivalCurrent(env,job,Date.now()))result.status='expired';
-   else if(job.kind!=='test'&&quietNow(pref?.quiet_start,pref?.quiet_end,Date.now()))result.status='muted';
-   else if(!binding)result.status='unbound';
-   else {const spt=await decryptSpt(env,job.member_id,binding.spt_cipher);if(!await arrivalCurrent(env,job,Date.now())){result.status='expired';}else{const url=job.invite_id?'https://qidongapp.apexdaishi.xyz/game/'+job.invite_id:'https://qidongapp.apexdaishi.xyz/open/'+(['reservation','reminder'].includes(job.kind)?'schedule':'me');result=await new WxPusherProvider().send(spt,job.content,url);}}
+   if(job.expires_at<=Date.now())result.status='expired';
+   else {
+    const suppressed=job.kind!=='test'&&quietNow(pref?.quiet_start,pref?.quiet_end,Date.now())?'muted':!binding?'unbound':null;
+    const spt=suppressed?null:await decryptSpt(env,job.member_id,binding.spt_cipher);
+    if(!await jobStillApplies(env,job)||job.expires_at<=Date.now())result.status='expired';
+    else if(suppressed)result.status=suppressed;
+    else {
+     const url=job.invite_id?'https://qidongapp.apexdaishi.xyz/game/'+job.invite_id:'https://qidongapp.apexdaishi.xyz/open/'+(['reservation','reminder'].includes(job.kind)?'schedule':'me');
+     result=await new WxPusherProvider().send(spt,job.content,url);
+    }
+   }
   }catch{result.status='unknown';}
   if(job.kind!=='arrival'&&result.status==='retry'&&job.attempts<3&&Date.now()+60000<job.expires_at){
    await env.DB.prepare("UPDATE app_push_jobs SET status='queued',due_at=?,provider_http=?,provider_code=? WHERE id=? AND status='sending'").bind(Date.now()+60000*job.attempts,result.http,result.code,job.id).run();

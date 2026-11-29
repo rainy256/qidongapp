@@ -532,36 +532,50 @@ export function ReservationPanel({
   }, [firstDayStart, start, end]);
 
   const effectiveFrom = from ?? start;
+  const effectiveTo = effectiveFrom + duration;
   const staleStart = from !== null && (from < start || from >= end);
 
   const selectedDay =
     dayGroups.find((d) => effectiveFrom >= d.dayFrom && effectiveFrom < d.dayTo) ?? dayGroups[0];
 
+  const latestEdit = edit && reservations.find(r => r.id === edit.id);
+  const editUnavailable = !edit ? '' :
+    !latestEdit || latestEdit.revision < edit.revision ? '暂未取得这条预约的最新状态。已保留你选的时间，请刷新后再试。' :
+    latestEdit.state === 'cancelled' ? '这条预约已取消，不能继续改期。' :
+    latestEdit.from_slot * 1800000 <= now ? '这条预约已开始，不能继续改期。' : '';
+  // Polling can report a teammate's update. Keep the chosen time and require an
+  // explicit decision before adopting the new version as the edit baseline.
+  const newerEdit = edit && latestEdit && !editUnavailable && latestEdit.revision > edit.revision
+    ? latestEdit : null;
+  const unchangedEdit = edit && edit.from_slot === effectiveFrom && edit.to_slot === effectiveTo;
   const customMissing = !edit && selectedGame === 'custom' && !title.trim();
-  const exceedsRange = effectiveFrom + duration > end;
-  const conflict = reservations.find(r => r.id !== edit?.id && r.state !== 'cancelled' && r.from_slot < effectiveFrom + duration && r.to_slot > effectiveFrom);
+  const exceedsRange = effectiveTo > end;
+  const conflict = reservations.find(r => r.id !== edit?.id && r.state !== 'cancelled' && r.from_slot < effectiveTo && r.to_slot > effectiveFrom);
   const nextFreeStart = staleStart ? dayGroups.flatMap(day => day.slots).find(slot =>
     slot + duration <= end && !reservations.some(r => r.id !== edit?.id && r.state !== 'cancelled'
       && r.from_slot < slot + duration && r.to_slot > slot)) : undefined;
-  const valid = !staleStart && !exceedsRange && !customMissing && !conflict;
+  const valid = !staleStart && !exceedsRange && !customMissing && !conflict &&
+    !editUnavailable && !newerEdit && !unchangedEdit;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!valid || busy) return;
-    if (effectiveFrom * 1800000 <= currentTime()) {
+    const submittedAt = currentTime();
+    if (effectiveFrom * 1800000 <= submittedAt ||
+        (latestEdit && latestEdit.from_slot * 1800000 <= submittedAt)) {
       setSlotTick(value => value + 1);
       return;
     }
     const ok = edit
       ? await write(
           `/api/reservations/${edit.id}/change`,
-          { revision: edit.revision, from: effectiveFrom, to: effectiveFrom + duration },
-          false,
+          { revision: edit.revision, from: effectiveFrom, to: effectiveTo },
+          true,
           `res-edit-${edit.id}`,
         )
       : await write(
           '/api/reservations',
-          { game: selectedGame, title: title.trim(), from: effectiveFrom, to: effectiveFrom + duration },
+          { game: selectedGame, title: title.trim(), from: effectiveFrom, to: effectiveTo },
           true,
           'res-create',
         );
@@ -603,7 +617,10 @@ export function ReservationPanel({
         <div className="cardHeaderRow">
           <h3 className="subHeading">{edit ? `变更预约 · ${edit.title}` : '发起新预约'}</h3>
           {edit && (
-            <button type="button" className="btnGhostSm" onClick={() => setEdit(null)}>
+            <button type="button" className="btnGhostSm" disabled={busy} onClick={() => {
+              setEdit(null);
+              setConflictNotice(false);
+            }}>
               取消编辑
             </button>
           )}
@@ -703,11 +720,32 @@ export function ReservationPanel({
           </button>}
         </div>}
         {!staleStart && conflict && <div className="stackForm"><p role="alert" className="fieldError">这个时间已有预约</p><button type="button" className="btnGhostSm" onClick={() => { const el=document.getElementById('reservation-'+conflict.id); el?.focus({preventScroll:true}); el?.scrollIntoView?.({behavior:'smooth',block:'start'}); }}>查看该预约</button></div>}
-        {conflictNotice && !conflict && <p role="status" className="helperText">提交未成功，请检查顶部提示，或改选其他时段后重试。</p>}
+        {editUnavailable && <p role="status" className="fieldError">{editUnavailable}</p>}
+        {newerEdit && (
+          <div className="stackForm">
+            <p role="status" className="fieldHint">
+              预约已有更新。最新时间：{formatSlotStamp(newerEdit.from_slot)} 至 {formatSlotStamp(newerEdit.to_slot)}，
+              {newerEdit.r1 + newerEdit.r2 + newerEdit.r3} 人已确认。你选的改期时段已保留。
+            </p>
+            <button type="button" className="btnGhostSm" disabled={busy} onClick={() => {
+              setEdit(newerEdit);
+              setConflictNotice(false);
+            }}>
+              按最新状态继续改期
+            </button>
+          </div>
+        )}
+        {!editUnavailable && !newerEdit && unchangedEdit && !staleStart &&
+          <p className="fieldHint">起止时间没有变化，无需提交改期。</p>}
+        {conflictNotice && !conflict && !newerEdit && !editUnavailable && (
+          <p role="status" className="helperText">{edit
+            ? '提交未成功，已保留你选的时间。可刷新小队数据后重试。'
+            : '提交未成功，请检查顶部提示，或改选其他时段后重试。'}</p>
+        )}
         {exceedsRange && <p className="fieldError">结束时间超出了未来 7 天范围，请缩短时长或提前开始时间。</p>}
 
         <button type="submit" className="btnPrimary btnFull" disabled={busy || !valid}>
-          {edit ? '提交改期（需三人重新确认）' : '发起预约'}
+          {edit ? '提交改期（其他两人需重新确认）' : '发起预约'}
         </button>
       </form>
 
@@ -760,7 +798,7 @@ export function ReservationPanel({
                           void write(
                             `/api/reservations/${r.id}/confirm`,
                             { revision: r.revision },
-                            false,
+                            true,
                             `res-confirm-${r.id}`,
                           )
                         }
@@ -771,7 +809,7 @@ export function ReservationPanel({
                     <button
                       type="button"
                       className="btnSecondary"
-                      disabled={busy}
+                        disabled={busy || edit?.id === r.id}
                       onClick={() => {
                         setEdit(r);
                         setFrom(r.from_slot);
@@ -819,7 +857,7 @@ export function ReservationPanel({
             void write(
               `/api/reservations/${target.id}/cancel`,
               { revision: target.revision },
-              false,
+                true,
               `res-cancel-${target.id}`,
             );
           }
@@ -841,43 +879,64 @@ export function WeeklyTemplate({
   member,
   now,
   busy,
+  visible,
   write,
 }: {
   member: { schedule_revision: number; template?: WeekSpan[]; overrideDays?: number[] };
   now: number;
   busy: boolean;
+  visible: boolean;
   write: WriteFn;
 }) {
-  const [draft, setDraft] = useState<WeekSpan[]>(member.template || []);
-  const [dirty, setDirty] = useState(false);
-  const [base, setBase] = useState(member.schedule_revision);
+  const [localDraft, setLocalDraft] = useState<{ base: number; spans: WeekSpan[] } | null>(null);
   const [activeDay, setActiveDay] = useState<number>(1);
   const [notice, setNotice] = useState('');
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  // Clean controls show the confirmed template directly. Mirroring it via
+  // an effect would unlock stale, unnormalized spans for one commit on save.
+  const draft = localDraft?.spans ?? member.template ?? [];
+  const base = localDraft?.base ?? member.schedule_revision;
+  const dirty = localDraft !== null;
 
-  useEffect(() => {
-    if (!dirty) {
-      setDraft(member.template || []);
-      setBase(member.schedule_revision);
-    }
-  }, [member.schedule_revision, member.template, dirty]);
-
-  const editSpan = (i: number, key: 'from' | 'to', value: number) => {
-    setDirty(true);
+  function changeDraft(update: (old: WeekSpan[]) => WeekSpan[]) {
+    if (savingRef.current) return;
     setNotice('');
-    setDraft((old) => old.map((x, j) => (i === j ? { ...x, [key]: value } : x)));
-  };
+    setLocalDraft(old => ({
+      base: old?.base ?? member.schedule_revision,
+      spans: update(old?.spans ?? member.template ?? []),
+    }));
+  }
+
+  function editSpan(i: number, key: 'from' | 'to', value: number) {
+    changeDraft((old) => old.map((x, j) => (i === j ? { ...x, [key]: value } : x)));
+  }
+
+  function discardDraft() {
+    if (savingRef.current) return;
+    setLocalDraft(null);
+    setNotice('');
+  }
 
   const conflict = dirty && base !== member.schedule_revision;
   const hasInvalidSpan = draft.some((x) => x.to <= x.from);
 
   async function save() {
-    if (conflict || hasInvalidSpan || busy) return;
-    const ok = await write('/api/schedule/template', { revision: base, template: draft }, true, 'save-weekly');
-    if (ok) {
-      setDirty(false);
-      setNotice('周模板已保存；已有单日临时修改保持不变。');
+    if (!dirty || conflict || hasInvalidSpan || busy || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      if (await write('/api/schedule/template', { revision: base, template: draft }, true, 'save-weekly')) {
+        setLocalDraft(null);
+        setNotice('周模板已保存；已有单日临时修改保持不变。');
+      }
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   }
+
+  if (!visible) return null;
 
   const start = Math.floor((now + 7200000) / 86400000) * 48 - 4;
   const activeOverrides = (member.overrideDays || []).filter(
@@ -930,12 +989,8 @@ export function WeeklyTemplate({
               <button
                 type="button"
                 className="btnGhostSm"
-                disabled={draft.length >= 56}
-                onClick={() => {
-                  setDirty(true);
-                  setNotice('');
-                  setDraft((a) => [...a, { day: activeDay, from: 28, to: 32 }]);
-                }}
+                disabled={saving || draft.length >= 56}
+                onClick={() => changeDraft((old) => [...old, { day: activeDay, from: 28, to: 32 }])}
               >
                 <Plus size={14} aria-hidden="true" />
                 <span>添加时段</span>
@@ -953,11 +1008,8 @@ export function WeeklyTemplate({
                       type="button"
                       className="btnGhostSm"
                       aria-label="删除该时段"
-                      onClick={() => {
-                        setDirty(true);
-                        setNotice('');
-                        setDraft((a) => a.filter((_, j) => j !== idx));
-                      }}
+                      disabled={saving}
+                      onClick={() => changeDraft((old) => old.filter((_, j) => j !== idx))}
                     >
                       <Trash2 size={14} aria-hidden="true" />
                       <span>删除</span>
@@ -968,6 +1020,7 @@ export function WeeklyTemplate({
                       aria-label={`${DAY_LABELS[activeDay]}开始时间`}
                       className="fieldSelect tabular"
                       value={span.from}
+                      disabled={saving}
                       onChange={(e) => editSpan(idx, 'from', Number(e.target.value))}
                     >
                       {Array.from({ length: 48 }, (_, n) => (
@@ -983,6 +1036,7 @@ export function WeeklyTemplate({
                       aria-label={`${DAY_LABELS[activeDay]}结束时间`}
                       className="fieldSelect tabular"
                       value={span.to}
+                      disabled={saving}
                       onChange={(e) => editSpan(idx, 'to', Number(e.target.value))}
                     >
                       {Array.from({ length: 48 }, (_, n) => (
@@ -1003,21 +1057,17 @@ export function WeeklyTemplate({
             <button
               type="button"
               className="btnPrimary"
-              disabled={busy || !dirty || conflict || hasInvalidSpan}
+              disabled={busy || saving || !dirty || conflict || hasInvalidSpan}
               onClick={() => void save()}
             >
-              保存周模板
+              {saving ? '正在保存周模板…' : '保存周模板'}
             </button>
             {dirty && (
               <button
                 type="button"
                 className="btnGhost"
-                onClick={() => {
-                  setDraft(member.template || []);
-                  setDirty(false);
-                  setBase(member.schedule_revision);
-                  setNotice('');
-                }}
+                disabled={saving}
+                onClick={discardDraft}
               >
                 放弃草稿
               </button>

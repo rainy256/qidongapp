@@ -11,6 +11,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   candidate:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -41,7 +42,7 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - run: npm run test:product && npm run build:product
       - run: QIDONG_PRODUCT=1 npx cap add android
       - run: python3 scripts/patch-android.py && python3 product/android/patch-product.py && QIDONG_PRODUCT=1 npx cap sync android
@@ -74,7 +75,14 @@ jobs:
             cat qidongapp.apk.sha256
             echo
             cat docs/DEVICE_CHECK.md
+            echo
+            echo '真机验收通过后，将下方 JSON 保存为 product/RELEASE_CANDIDATE.json，与 product/RELEASE_VERSION 一起提交。'
+            echo '```json'
+            printf '{"tag":"v%s","candidate_run_id":%s,"apk_sha256":"%s"}\n' \
+              "$VITE_APP_VERSION" "$GITHUB_RUN_ID" "$(cut -d ' ' -f1 qidongapp.apk.sha256)"
+            echo '```'
           } > device-check.md
+          cat device-check.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: qidongapp-signed-acceptance
