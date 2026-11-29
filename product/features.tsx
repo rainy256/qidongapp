@@ -27,6 +27,17 @@ const formatMinute = (n: number | null) =>
 const parseMinute = (s: string) =>
   s ? Number(s.slice(0, 2)) * 60 + Number(s.slice(3)) : null;
 
+const QUIET_TIME_OPTIONS: readonly string[] = Array.from({ length: 48 }, (_, i) => {
+  const h = Math.floor(i / 2);
+  const m = (i % 2) * 30;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+});
+
+function quietTimeOptionsFor(value: string): readonly string[] {
+  if (!value || QUIET_TIME_OPTIONS.includes(value)) return QUIET_TIME_OPTIONS;
+  return [...QUIET_TIME_OPTIONS, value].sort();
+}
+
 const PUSH_STATUS_LABELS: Record<string, string> = {
   queued: '已排队，尚未发送',
   sending: '发送中…',
@@ -339,28 +350,52 @@ export function PushSettings({ token, apiBase }: { token: string; apiBase: strin
           )}
         </div>
         <div className="twoColGrid">
-          <label className="fieldGroup">
-            <span className="fieldLabel">开始时间</span>
-            <input
-              className="fieldInput tabular"
-              type="time"
+          <div className="fieldGroup">
+            <label className="fieldLabel" htmlFor="quiet-start-select">开始时间</label>
+            <select
+              id="quiet-start-select"
+              name="quietStart"
+              className={`fieldSelect tabular${quietStart ? '' : ' isPlaceholder'}`}
               disabled={busy || loading || !state}
               value={quietStart}
+              aria-invalid={quietSame || undefined}
+              aria-describedby={quietSame ? 'quiet-hours-error' : undefined}
               onChange={(e) => setStart(e.target.value)}
-            />
-          </label>
-          <label className="fieldGroup">
-            <span className="fieldLabel">结束时间</span>
-            <input
-              className="fieldInput tabular"
-              type="time"
+            >
+              <option value="">选开始</option>
+              {quietTimeOptionsFor(quietStart).map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="fieldGroup">
+            <label className="fieldLabel" htmlFor="quiet-end-select">结束时间</label>
+            <select
+              id="quiet-end-select"
+              name="quietEnd"
+              className={`fieldSelect tabular${quietEnd ? '' : ' isPlaceholder'}`}
               disabled={busy || loading || !state}
               value={quietEnd}
+              aria-invalid={quietSame || undefined}
+              aria-describedby={quietSame ? 'quiet-hours-error' : undefined}
               onChange={(e) => setEnd(e.target.value)}
-            />
-          </label>
+            >
+              <option value="">选结束</option>
+              {quietTimeOptionsFor(quietEnd).map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
-        {quietSame && <p className="fieldError">免打扰开始时间与结束时间不能相同。</p>}
+        {quietSame && (
+          <p id="quiet-hours-error" role="alert" className="fieldError">
+            免打扰开始时间与结束时间不能相同。
+          </p>
+        )}
         <div className="actionRow">
           <button
             type="button"

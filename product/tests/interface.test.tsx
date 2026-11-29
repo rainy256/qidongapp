@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { HomeView } from '../components/HomeView';
 import { ScheduleEditor } from '../components/ScheduleEditor';
-import { ReservationPanel } from '../features';
+import { PushSettings, ReservationPanel } from '../features';
 import { NetworkMeasurement } from '../network-diagnostics';
 import { slotToShanghaiParts } from '../../src/original/domain/time';
 import type { RoomSnapshot } from '../../src/original/domain/types';
@@ -25,6 +25,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 function render(node: ReactNode) { act(() => root.render(node)); }
@@ -199,4 +200,52 @@ it('本机测量仅用重连后的新请求计时，读取与写入样本各自�
   expect(run.samples.read[1].backup).toBe(true);
   for (let i = 0; i < 105; i++) run.finish('read',50,true);
   expect(run.samples.read).toHaveLength(100);
+});
+
+it('免打扰时段未开启时显示占位文案，校验相同时段并保留旧非整半点配置', async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ bound: true, keyConfigured: true, quietStart: null, quietEnd: null, test: null }))
+    .mockResolvedValueOnce(Response.json({ ok: true }));
+  vi.stubGlobal('fetch', fetcher);
+  await act(async () => {
+    root.render(<PushSettings token="tok" apiBase="https://api.test" />);
+  });
+  const startSel = host.querySelector<HTMLSelectElement>('#quiet-start-select')!;
+  const endSel = host.querySelector<HTMLSelectElement>('#quiet-end-select')!;
+  expect(startSel.value).toBe('');
+  expect(endSel.value).toBe('');
+  expect(startSel.options[0].textContent).toBe('选开始');
+  expect(endSel.options[0].textContent).toBe('选结束');
+  expect(button('保存免打扰').disabled).toBe(true);
+
+  const setVal = (el: HTMLSelectElement, val: string) =>
+    act(() => { el.value = val; el.dispatchEvent(new Event('change', { bubbles: true })); });
+  setVal(startSel, '23:00');
+  setVal(endSel, '23:00');
+  expect(startSel.getAttribute('aria-invalid')).toBe('true');
+  expect(host.querySelector('#quiet-hours-error')?.getAttribute('role')).toBe('alert');
+  expect(button('保存免打扰').disabled).toBe(true);
+
+  setVal(endSel, '08:00');
+  expect(startSel.getAttribute('aria-invalid')).toBeNull();
+  expect(button('保存免打扰').disabled).toBe(false);
+  await act(async () => { button('保存免打扰').click(); });
+  expect(fetcher).toHaveBeenLastCalledWith(
+    'https://api.test/api/push/preferences',
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ quietStart: 1380, quietEnd: 480 }),
+    }),
+  );
+
+  // Legacy non-half-hour server preference (e.g. 23:15 -> 08:15) remains selectable and displayed.
+  const legacyFetcher = vi.fn().mockResolvedValueOnce(
+    Response.json({ bound: true, keyConfigured: true, quietStart: 1395, quietEnd: 495, test: null }),
+  );
+  vi.stubGlobal('fetch', legacyFetcher);
+  await act(async () => {
+    root.render(<PushSettings key="legacy" token="tok2" apiBase="https://api.test" />);
+  });
+  expect(host.querySelector<HTMLSelectElement>('#quiet-start-select')!.value).toBe('23:15');
+  expect(host.querySelector<HTMLSelectElement>('#quiet-end-select')!.value).toBe('08:15');
 });

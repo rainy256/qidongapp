@@ -961,6 +961,7 @@ function AppMain() {
 
   return (
     <main className="appShell">
+      <div className="topSafeScrim" aria-hidden="true" />
       <div className="appTopStack">
         <header className="appHeader">
           <div className="appHeaderBrand">

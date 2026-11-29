@@ -1,5 +1,18 @@
 :root {
   --bottom-nav-h: 66px;
+  --top-scrim-mid: rgb(255 251 244 / 0.94);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --top-scrim-mid: rgb(28 24 33 / 0.94);
+  }
+}
+
+@media (forced-colors: active) {
+  :root {
+    --top-scrim-mid: Canvas;
+  }
 }
 
 .appShell {
@@ -23,6 +36,22 @@
   .appShell {
     max-width: 560px;
   }
+}
+
+/* Top safe-area scrim: prevents scrolled text from peeking into status-bar gap above floating header */
+.topSafeScrim {
+  position: fixed;
+  top: 0;
+  inset-inline: 0;
+  height: calc(34px + env(safe-area-inset-top, 0px));
+  z-index: 55;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    var(--bg-canvas) 0%,
+    var(--top-scrim-mid) calc(12px + env(safe-area-inset-top, 0px)),
+    transparent 100%
+  );
 }
 
 /* Sticky top stack: frosted glass header + optional floating alert (zero overlap) */
@@ -386,6 +415,11 @@
   padding: 9px 12px;
   font-size: 0.9375rem;
   font-weight: 600;
+}
+
+.fieldSelect.isPlaceholder {
+  color: var(--ink-secondary);
+  font-weight: 550;
 }
 
 .fieldInput:focus,
@@ -1172,7 +1206,7 @@
 }
 
 /* Reservation message deep links */
-#reservations, .reservationCard { scroll-margin-top: 76px; }
+#reservations, .reservationCard { scroll-margin-top: calc(76px + env(safe-area-inset-top, 0px)); }
 .reservationCard:focus { outline: 2px solid var(--brand-solid); outline-offset: 2px; }
 
 /* Bottom navigation bar */
@@ -1296,7 +1330,7 @@
 }
 
 .appShell [id^='invite-'] {
-  scroll-margin-top: 76px;
+  scroll-margin-top: calc(76px + env(safe-area-inset-top, 0px));
 }
 
 /* Fixed three-member callable status: one row per person. */
@@ -1327,7 +1361,7 @@
 .replyMemberMeta .replyMemberName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .replyMemberRow .replyPill { max-width:72%; white-space:normal; text-align:right; }
 .rebookOptions { margin-top:8px; }
-#reservation-form { scroll-margin-top:80px; }
+#reservation-form { scroll-margin-top: calc(80px + env(safe-area-inset-top, 0px)); }
 
 @media (pointer: coarse) {
   .btnGhostSm,
