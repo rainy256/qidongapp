@@ -11,6 +11,7 @@ import {
   formatNightWeekday,
   formatSlotInNight,
   slotToShanghaiParts,
+  SLOT_MS,
 } from '../src/original/domain/time';
 import type { Answer, GameTag, Night, RoomSnapshot, Submission } from '../src/original/domain/types';
 import '../src/original/styles/tokens.css';
@@ -26,6 +27,10 @@ import { createRefreshGate } from './refresh-gate.mjs';
 import { createRefreshLoop } from './refresh-loop.mjs';
 import { applyConfirmedWrite, type WriteResult } from './confirmed-write';
 import { createReservationActionAttempts, isReservationActionPath } from './reservation-action-attempts.mjs';
+import {
+  isDefiniteCreateRejection, reservationCreateReceipt,
+  type ReservationCreateAttempt, type ReservationCreateRequest, type ReservationCreation,
+} from './reservation-create';
 import { NetworkDiagnostics, NetworkMeasurement } from './network-diagnostics';
 import { SuggestionBox } from './components/SuggestionBox';
 import { errorDetails, flushFeedback, queueFeedback } from './feedback';
@@ -63,6 +68,8 @@ const MEMBER_ROLE_LABELS: Record<string, string> = {
   m3: '成员三',
 };
 
+const scheduleWindowStart = (now: number) => Math.floor((now + 2 * 3600000) / 86400000) * 48 - 4;
+
 export function AppMain() {
   const [token, setToken] = useState<string | null>(null);
   const [initial, setInitial] = useState(true);
@@ -90,6 +97,9 @@ export function AppMain() {
   const launchSequence = useRef(0);
   const [focusReservation, setFocusReservation] = useState<string | null>(null);
   const [reservationDraft, setReservationDraft] = useState<ReservationDraft | null>(null);
+  const [reservationCreation, setReservationCreation] = useState<ReservationCreation | null>(null);
+  const reservationCreationRef = useRef<ReservationCreation | null>(null);
+  const reservationCreateFlight = useRef<ReservationCreateAttempt | null>(null);
   const [reservationNotice, setReservationNotice] = useState('');
   const [saveError, setSaveError] = useState<ScheduleSaveError | null>(null);
   const [nudgeCooldowns, setNudgeCooldowns] = useState<Record<string, number>>({});
@@ -129,11 +139,23 @@ export function AppMain() {
   const pageRef = useRef<Page>(page);
   const tokenRef = useRef<string | null>(token);
 
+  const updateReservationCreation = useCallback((next: ReservationCreation | null) => {
+    reservationCreationRef.current = next;
+    setReservationCreation(next);
+  }, []);
+
   const advanceSessionGeneration = useCallback(() => {
     feedbackOwner.current = null;
     lastReadScheduleRevision.current = undefined;
     const nextGeneration = ++requestSerial.current;
     reservationAttempts.current.clear();
+    updateReservationCreation(null);
+    if (reservationCreateFlight.current) {
+      reservationCreateFlight.current = null;
+      actionLock.current = false;
+      setBusy(false);
+      setBusyKey(null);
+    }
     confirmedReadsRef.current = {
       generation: nextGeneration,
       messages: new Map(),
@@ -145,7 +167,7 @@ export function AppMain() {
     };
     inFlightReadRetriesRef.current.clear();
     return nextGeneration;
-  }, []);
+  }, [updateReservationCreation]);
 
   const recordConfirmedRead = useCallback((generation: number, target: ReadTarget, readAt: number) => {
     if (confirmedReadsRef.current.generation !== generation) {
@@ -268,11 +290,19 @@ export function AppMain() {
       if (signal.aborted || id !== requestSerial.current || session.current !== t) return false;
       // Record what the accepted network read actually reported, before React
       // merges and renders it. This also works for a coalesced general refresh.
-      lastReadScheduleRevision.current = data.members.find(m => m.id === data.me.id)?.schedule_revision;
+      const readScheduleRevision = data.members.find(m => m.id === data.me.id)?.schedule_revision;
+      lastReadScheduleRevision.current = readScheduleRevision;
       if (run && measurement.current === run) run.finish('read', started, true, backup);
       feedbackOwner.current = {token: t, id: data.me.id};
       void flushFeedback(apiBase, t, data.me.id);
       setSnap(old => {
+        // Retaining a higher revision from the old window is not a source
+        // for the incoming day's effective schedule, even at that revision.
+        const previousSchedule = old?.me.id === data.me.id && old.members.find(m => m.id === data.me.id);
+        const retainedSchedule = previousSchedule && readScheduleRevision !== undefined &&
+          previousSchedule.schedule_revision > readScheduleRevision;
+        const scheduleWindowReady = !retainedSchedule || Boolean(old && old.scheduleWindowReady !== false &&
+          scheduleWindowStart(old.now) === scheduleWindowStart(data.now));
         const members = data.members.map(m => {
           const previous = old?.me.id === data.me.id && old.members.find(x => x.id === m.id);
           if (!previous) return m;
@@ -302,7 +332,7 @@ export function AppMain() {
           const confirmed = confirmedReads?.reservationMessages.get(m.id);
           return confirmed ? { ...m, read_at: confirmed } : m;
         });
-        return {...data, members, messages, reservationMessages, clientClock: requestStartedAt};
+        return {...data, members, messages, reservationMessages, clientClock: requestStartedAt, scheduleWindowReady};
       });
       setSyncError(null);
       if (startedLaunchSeq === launchSequence.current) {
@@ -648,7 +678,13 @@ export function AppMain() {
         finishAttempt();
         if (run && measurement.current === run) run.finish('save', started, true);
         refreshGate.current.invalidate(generation);
-        setSnap(old => old && applyConfirmedWrite(old, path, input, result));
+        setSnap(old => {
+          if (!old) return old;
+          // A delayed receipt can describe the preceding window. A fresh state
+          // read, not that projection, should populate a newly visible date.
+          if (scheduleWrite && 'windowStart' in input && input.windowStart !== scheduleWindowStart(old.now)) return old;
+          return applyConfirmedWrite(old, path, input, result);
+        });
         if (scheduleWrite) setSaveError(null);
         void refresh();
         return true;
@@ -656,6 +692,15 @@ export function AppMain() {
         if (generation !== requestSerial.current || writeSession !== session.current) return false;
         if (run && measurement.current === run) run.finish('save', started, false, false, e);
         if (scheduleWrite) {
+          if (e instanceof ApiError && e.status === 409 && e.code === 'schedule_window_conflict' &&
+              'windowStart' in input && typeof input.windowStart === 'number') {
+            finishAttempt();
+            setSaveError({
+              message: '七天日期范围已变化。请先拉取新范围，核对草稿后再保存。',
+              isConflict: false, rejectedWindowStart: input.windowStart,
+            });
+            return false;
+          }
           const rejected = e instanceof ApiError && e.status < 500 && e.status !== 408;
           const rejectedRevision = e instanceof ApiError && e.status === 409 &&
             'revision' in input && typeof input.revision === 'number' ? input.revision : null;
@@ -687,6 +732,71 @@ export function AppMain() {
     },
     [memberId, refresh],
   );
+
+  const createReservation = useCallback(async (request: ReservationCreateRequest | null) => {
+    const writeSession = session.current;
+    if (actionLock.current || !writeSession || !memberId || !snap) return;
+    const previous = reservationCreationRef.current;
+    const retry = request === null;
+    let attempt: ReservationCreateAttempt;
+    if (retry) {
+      if (previous?.kind !== 'unknown' || previous.retryUnavailable) return;
+      attempt = previous.attempt;
+    } else {
+      if (previous?.kind === 'sending' || previous?.kind === 'unknown' ||
+          previous?.kind === 'choose-new' && previous.attempt.request.from === request.from) return;
+      attempt = { request, mutation: crypto.randomUUID() };
+    }
+    const now = snap.now + (snap.clientClock === undefined ? 0 : Math.max(0, performance.now() - snap.clientClock));
+    const firstDayStart = Math.floor((now + 7200000) / 86400000) * 48 - 4;
+    // The Worker validates the time range before looking up an old create receipt.
+    if (attempt.request.from * SLOT_MS <= now || attempt.request.to > firstDayStart + 336) return;
+
+    const generation = requestSerial.current;
+    const stillCurrent = () => generation === requestSerial.current && writeSession === session.current;
+    actionLock.current = true;
+    reservationCreateFlight.current = attempt;
+    setBusy(true);
+    setBusyKey('res-create');
+    setError('');
+    updateReservationCreation({ kind: 'sending', attempt });
+    try {
+      const result = await apiRequest<WriteResult>(apiBase, '/api/reservations', writeSession, {
+        ...attempt.request, mutation: attempt.mutation,
+      });
+      if (!stillCurrent()) return;
+      const receipt = reservationCreateReceipt(result, attempt.request, memberId);
+      if (!receipt) throw new SyntaxError('invalid_reservation_receipt');
+      updateReservationCreation({ kind: 'saved', attempt, reservation: receipt });
+      refreshGate.current.invalidate(generation);
+      setSnap(old => old && applyConfirmedWrite(old, '/api/reservations', attempt.request, { reservation: receipt }));
+      void refresh();
+    } catch (error) {
+      if (!stillCurrent()) return;
+      const rejected = isDefiniteCreateRejection(error);
+      if (!retry && rejected) {
+        updateReservationCreation(previous?.kind === 'choose-new' ? previous : null);
+        setError(formatErrorMessage(error));
+      } else {
+        // A rejection of a retry does not prove the outcome of the earlier uncertain request.
+        updateReservationCreation({ kind: 'unknown', attempt, retryUnavailable: rejected });
+      }
+      void refresh();
+    } finally {
+      if (reservationCreateFlight.current === attempt) {
+        reservationCreateFlight.current = null;
+        actionLock.current = false;
+        setBusy(false);
+        setBusyKey(null);
+      }
+    }
+  }, [memberId, refresh, snap, updateReservationCreation]);
+
+  const chooseNewReservationTime = useCallback(() => {
+    const previous = reservationCreationRef.current;
+    if (actionLock.current || previous?.kind !== 'unknown') return;
+    updateReservationCreation({ kind: 'choose-new', attempt: previous.attempt });
+  }, [updateReservationCreation]);
 
   const handleMarkRead = useCallback((target: ReadTarget) => {
     const writeSession = session.current;
@@ -751,7 +861,7 @@ export function AppMain() {
 
   const scheduleSnap = useMemo<RoomSnapshot | null>(() => {
     if (!snap) return null;
-    const first = Math.floor((snap.now + 2 * 3600000) / 86400000) * 48 - 4;
+    const first = scheduleWindowStart(snap.now);
     const nights: Night[] = Array.from({ length: 7 }, (_, i) => {
       const from = first + i * 48;
       const dateKey = slotToShanghaiParts(from).dateKey;
@@ -814,7 +924,7 @@ export function AppMain() {
     document.getElementById('reservation-form')?.scrollIntoView({behavior:'smooth',block:'start'});
   }, [page, reservationDraft]);
 
-  async function saveSchedule(answer: Answer, revision: number, unavailable: boolean) {
+  async function saveSchedule(answer: Answer, revision: number, unavailable: boolean, windowStart: number) {
     if (!scheduleSnap) return false;
     if (actionLock.current) {
       setSaveError({message: '另一项操作正在提交，请稍后再保存。草稿已保留。', isConflict: false});
@@ -822,7 +932,7 @@ export function AppMain() {
     }
     const picks = answer.kind === 'available' ? mergeSpans(answer.picks) : [];
     // The server checks the draft revision and recognizes a retry whose first reply was lost.
-    return write('/api/schedule', { picks, revision, unavailable }, true, 'save-schedule');
+    return write('/api/schedule', { picks, revision, unavailable, windowStart }, true, 'save-schedule');
   }
 
   async function handleSaveNickname(e: FormEvent) {
@@ -1068,6 +1178,7 @@ export function AppMain() {
               snapshot={scheduleSnap}
               explicitlyUnavailable={snap.members.find((m) => m.id === snap.me.id)?.scheduleStatus === 'unavailable'}
               overrideDays={snap.members.find((m) => m.id === snap.me.id)?.overrideDays}
+              windowProjectionReady={snap.scheduleWindowReady !== false}
               earliestStart={Math.ceil(snap.now / 1800000)}
               isSaving={busy && busyKey === 'save-schedule'}
               saveError={saveError}
@@ -1089,8 +1200,12 @@ export function AppMain() {
           {page === 'schedule' && (
             <>
               <ReservationPanel
+                key={'reservations-' + snap.me.id}
                 draft={reservationDraft}
                 onDraftConsumed={() => setReservationDraft(null)}
+                creation={reservationCreation}
+                onCreate={createReservation}
+                onChooseNewTime={chooseNewReservationTime}
                 clientClock={snap.clientClock}
                 now={snap.now}
                 me={snap.me.id}

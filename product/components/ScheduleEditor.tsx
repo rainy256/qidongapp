@@ -36,7 +36,7 @@ type DraftSegment = {
 };
 
 export type ScheduleSaveError =
-  | { message: string; isConflict: false }
+  | { message: string; isConflict: false; rejectedWindowStart?: number }
   | { message: string; isConflict: true; rejectedRevision: number };
 
 type ScheduleEditorProps = Readonly<{
@@ -47,9 +47,10 @@ type ScheduleEditorProps = Readonly<{
   explicitlyUnavailable: boolean;
   earliestStart: Slot;
   overrideDays?: readonly number[];
+  windowProjectionReady?: boolean;
   isSaving: boolean;
   saveError: ScheduleSaveError | null;
-  onSave: (answer: Answer, revision: number, unavailable: boolean) => Promise<boolean>;
+  onSave: (answer: Answer, revision: number, unavailable: boolean, windowStart: Slot) => Promise<boolean>;
   onRefreshLatest: (rejectedRevision?: number) => Promise<{ revision: number } | false>;
   onClearError: () => void;
   onExitToHome?: () => void;
@@ -110,6 +111,7 @@ export function ScheduleEditor({
   explicitlyUnavailable,
   earliestStart,
   overrideDays,
+  windowProjectionReady = true,
   isSaving,
   saveError,
   onSave,
@@ -149,9 +151,15 @@ export function ScheduleEditor({
   const reloading = reloadTarget !== null;
 
   const [windowNotice, setWindowNotice] = useState('');
-  const [reviewUnavailable, setReviewUnavailable] = useState(false);
+  const [windowReview, setWindowReview] = useState<'bulk' | 'rejected' | null>(null);
   const [replacement, setReplacement] = useState<{ nightId: string; span: Span; revision: number } | null>(null);
-  const previousWindow = useRef(snapshot.id);
+  const windowStart = snapshot.nights[0]?.from;
+  const [draftWindowStart, setDraftWindowStart] = useState(windowProjectionReady ? windowStart : undefined);
+  const windowNeedsRebase = draftWindowStart !== windowStart || !windowProjectionReady;
+  const rejectedWindowStart = saveError && !saveError.isConflict ? saveError.rejectedWindowStart : undefined;
+  const windowRejected = rejectedWindowStart !== undefined;
+  const windowSaveBlocked = windowNeedsRebase || windowRejected || windowReview !== null;
+  const draftRevisionChanged = isDirty && draftRevision.current !== snapshot.viewer.mineRevision;
   const syncKey = `${snapshot.id}:${snapshot.viewer.memberId ?? 'guest'}:${snapshot.viewer.mineRevision}:${explicitlyUnavailable}`;
   const lastSyncedKey = useRef<string>(syncKey);
 
@@ -164,26 +172,37 @@ export function ScheduleEditor({
   }, [visible]);
 
   useEffect(() => {
-    const rolled = previousWindow.current !== snapshot.id;
-    previousWindow.current = snapshot.id;
+    if (!windowProjectionReady) return;
+    const rolled = draftWindowStart !== windowStart;
     if (!isDirty || rolled) {
       const saved = buildDraftMap(snapshot.nights, mySubmission?.answer.kind === 'available' ? mySubmission.answer.picks : []);
       if (isDirty) {
         // Night IDs are absolute Shanghai dates. The incoming day starts with its server schedule.
         setDraftByNight(previous => Object.fromEntries(snapshot.nights.map(n => [n.id, previous[n.id] ?? saved[n.id]])));
         setWindowNotice('七天日期已更新。已移出范围的日期已移除，其余日期的草稿已保留。');
-        setReviewUnavailable(draftMode === 'unavailable');
+        setWindowReview(current => current === 'rejected' ? current : draftMode === 'unavailable' ? 'bulk' : null);
+        setReplacement(null);
       } else if (rolled || syncKey !== lastSyncedKey.current) {
         lastSyncedKey.current = syncKey;
         draftRevision.current = null;
         setDraftByNight(saved);
         setDraftMode(explicitlyUnavailable || mySubmission?.answer.kind === 'unavailable' ? 'unavailable' : 'available');
         setWindowNotice('');
-        setReviewUnavailable(false);
+        setWindowReview(null);
       }
-      if (!snapshot.nights.some(n => n.id === activeNightId)) setActiveNightId(snapshot.nights[0]?.id ?? '');
+      setDraftWindowStart(windowStart);
+      setActiveNightId(current => snapshot.nights.some(n => n.id === current) ? current : snapshot.nights[0]?.id ?? '');
     }
-  }, [snapshot, activeNightId, mySubmission, explicitlyUnavailable, isDirty, draftMode, syncKey]);
+  }, [snapshot, draftWindowStart, windowStart, windowProjectionReady, mySubmission, explicitlyUnavailable, isDirty, draftMode, syncKey]);
+
+  useEffect(() => {
+    if (rejectedWindowStart === undefined || windowStart === undefined || windowStart <= rejectedWindowStart || windowNeedsRebase) return;
+    // A normal poll may arrive before the rejected write does. Either order
+    // needs the same explicit review, without replacing the draft's revision.
+    setWindowReview('rejected');
+    setWindowNotice('七天日期已更新。仍在范围内的草稿已保留，新日期按最新日程填写。请核对后再保存。');
+    onClearError();
+  }, [rejectedWindowStart, windowStart, windowNeedsRebase, onClearError]);
 
   const activeNight =
     snapshot.nights.find((n) => n.id === activeNightId) ?? snapshot.nights[0] ?? null;
@@ -295,7 +314,7 @@ export function ScheduleEditor({
     if (draftRevision.current === null) draftRevision.current = snapshot.viewer.mineRevision;
     setIsDirty(true);
     setValidationMsg(null);
-    onClearError();
+    if (!windowRejected) onClearError();
   };
 
   const updateSegment = (segIdx: number, field: 'from' | 'to', rawValue: string) => {
@@ -368,7 +387,7 @@ export function ScheduleEditor({
 
   const toggleUnavailable = () => {
     markDirty();
-    setReviewUnavailable(false);
+    setWindowReview(current => current === 'bulk' ? null : current);
     setDraftMode((prev) => (prev === 'unavailable' ? 'available' : 'unavailable'));
   };
 
@@ -378,7 +397,7 @@ export function ScheduleEditor({
     setIsEditing(false);
     setIsDirty(false);
     setWindowNotice('');
-    setReviewUnavailable(false);
+    setWindowReview(null);
     setReplacement(null);
     setValidationMsg(null);
     onClearError();
@@ -448,7 +467,7 @@ export function ScheduleEditor({
   }, [isSaving, reloading]);
 
   const handleSave = async () => {
-    if (isSaving || reloading || reviewUnavailable) return;
+    if (isSaving || reloading || windowSaveBlocked || windowStart === undefined) return;
     if (draftMode === 'available') {
       const incomplete = Object.values(draftByNight).flat().some(s =>
         (s.from === null) !== (s.to === null) || (s.from !== null && s.to !== null && s.to <= s.from));
@@ -467,13 +486,13 @@ export function ScheduleEditor({
       return;
     }
     const answer: Answer = normalized.length ? { kind: 'available', picks: normalized } : { kind: 'unavailable' };
-    const ok = await onSave(answer, draftRevision.current ?? snapshot.viewer.mineRevision, draftMode === 'unavailable');
+    const ok = await onSave(answer, draftRevision.current ?? snapshot.viewer.mineRevision, draftMode === 'unavailable', windowStart);
     if (ok) {
       draftRevision.current = null;
       setIsDirty(false);
       setPendingDiscard(null);
       setWindowNotice('');
-      setReviewUnavailable(false);
+      setWindowReview(null);
       setReplacement(null);
       setIsEditing(false);
       setValidationMsg(null);
@@ -494,26 +513,37 @@ export function ScheduleEditor({
     }
   };
 
+  const reloadWindow = async () => {
+    if (reloading || isSaving) return;
+    setReloadTarget('reading');
+    // A date change can be read at exactly the same schedule revision.
+    const result = await onRefreshLatest().catch(() => false as const);
+    if (!result) setValidationMsg('未能拉取新日期范围，草稿仍保留，请重试。');
+    else setValidationMsg(null);
+    setReloadTarget(null);
+  };
+
   useEffect(() => {
-    if (typeof reloadTarget !== 'number' || snapshot.viewer.mineRevision < reloadTarget) return;
+    if (typeof reloadTarget !== 'number' || snapshot.viewer.mineRevision < reloadTarget || !windowProjectionReady) return;
     // Keep the save controls locked until the accepted schedule is rendered.
     // Replace the draft and unlock together so an old draft cannot use a new revision.
     const saved = buildDraftMap(snapshot.nights, mySubmission?.answer.kind === 'available' ? mySubmission.answer.picks : []);
     draftRevision.current = null;
     lastSyncedKey.current = syncKey;
     setDraftByNight(saved);
+    setDraftWindowStart(windowStart);
     setDraftMode(explicitlyUnavailable || mySubmission?.answer.kind === 'unavailable' ? 'unavailable' : 'available');
     if (!snapshot.nights.some(n => n.id === activeNightId)) setActiveNightId(snapshot.nights[0]?.id ?? '');
     setIsDirty(false);
     setPendingDiscard(null);
     setWindowNotice('');
-    setReviewUnavailable(false);
+    setWindowReview(null);
     setReplacement(null);
     setValidationMsg(null);
     setConfirmReload(false);
     onClearError();
     setReloadTarget(null);
-  }, [reloadTarget, snapshot, mySubmission, explicitlyUnavailable, activeNightId, syncKey, setIsDirty, onClearError]);
+  }, [reloadTarget, snapshot, windowStart, windowProjectionReady, mySubmission, explicitlyUnavailable, activeNightId, syncKey, setIsDirty, onClearError]);
 
   const renderDayTabs = () => {
     if (!activeNight) return null;
@@ -572,9 +602,16 @@ export function ScheduleEditor({
             <p className={`${styles.savedLine} tabular`}>
               {remaining.length ? formatMemberAvailabilityLines({ ...mySubmission, answer: { kind: 'available', picks: remaining } }, snapshot.nights) : explicitlyUnavailable || mySubmission.answer.kind === 'unavailable' ? '已确认未来七天都没空' : '暂无未来空闲时间'}
             </p>
-            <p className={styles.browserHint}>已同步给小队成员，随时可调整单日时段。</p>
+            {!windowProjectionReady ? (
+              <p role="status" className={styles.browserHint}>
+                {validationMsg || '正在核对新日期范围。'}
+                <button type="button" className={styles.refreshBtn} disabled={reloading} onClick={() => void reloadWindow()}>
+                  拉取新日期范围
+                </button>
+              </p>
+            ) : <p className={styles.browserHint}>已同步给小队成员，随时可调整单日时段。</p>}
           </div>
-          <button type="button" className={styles.modifyBtn} onClick={() => setIsEditing(true)}>
+          <button type="button" className={styles.modifyBtn} disabled={windowNeedsRebase} onClick={() => setIsEditing(true)}>
             修改时间
           </button>
         </div>
@@ -610,7 +647,7 @@ export function ScheduleEditor({
 
   return (
     <div className="scheduleEditorWrap">
-      <section id="time-picker" className={styles.card} aria-label="编辑未来七天空闲" inert={isSaving || reloading}>
+      <section id="time-picker" className={styles.card} aria-label="编辑未来七天空闲" inert={isSaving || reloading || windowNeedsRebase}>
         <div className={styles.editorHeader}>
           <h2 className={styles.sectionTitle}>{mySubmission ? '编辑未来七天空闲' : '你这周什么时候能玩？'}</h2>
           {mySubmission && (
@@ -665,7 +702,9 @@ export function ScheduleEditor({
           <div className={styles.unavailableBox}>
             <div>
               <p className={styles.unavailableTitle}>{isDirty ? '待确认「未来七天都没空」' : '已标记「未来七天都没空」'}</p>
-              <p className={styles.unavailableHint}>之前选过的时间已保留，点右侧随时恢复。</p>
+              <p className={styles.unavailableHint}>{isDirty
+                ? '本次还没保存。改回可继续填写这次的草稿。确认保存会覆盖未来七天的个人空闲，之后不能用此按钮找回被覆盖的手填时段；周模板不变。'
+                : '已覆盖未来七天的个人空闲。改回填时间不会找回被覆盖的手填时段；周模板仍保留。'}</p>
             </div>
             <button type="button" className={styles.undoBtn} onClick={toggleUnavailable}>
               改回填时间
@@ -787,7 +826,7 @@ export function ScheduleEditor({
       </section>
 
       <ConfirmDialog
-        open={replacement !== null && replacement.nightId === activeNight.id && replacement.revision === snapshot.viewer.mineRevision}
+        open={!windowNeedsRebase && replacement !== null && replacement.nightId === activeNight.id && replacement.revision === snapshot.viewer.mineRevision}
         title="替换这一天的时段？"
         body={replacement ? `将把 ${formatNightShort(activeNight.dateKey)} 已填的时段替换为 ${formatSpanInNight(activeNight, replacement.span)}。其他日期保留原草稿。` : ''}
         confirmLabel="替换时段" cancelLabel="保留原时段" tone="primary"
@@ -818,7 +857,7 @@ export function ScheduleEditor({
             lastSyncedKey.current = syncKey;
             setIsDirty(false);
             setWindowNotice('');
-            setReviewUnavailable(false);
+            setWindowReview(null);
             setReplacement(null);
             setValidationMsg(null);
             onClearError();
@@ -846,10 +885,17 @@ export function ScheduleEditor({
         )}
 
         {windowNotice && <p role="status" className={styles.browserHint}>{windowNotice}</p>}
-        {reviewUnavailable && <button type="button" className={styles.refreshBtn} disabled={isSaving || reloading} onClick={() => setReviewUnavailable(false)}>
-          确认新范围（至 {formatNightShort(snapshot.nights[snapshot.nights.length - 1].dateKey)}）都没空
+        {windowNeedsRebase && !windowProjectionReady && !windowRejected && <p role="status" className={styles.browserHint}>
+          正在核对新日期范围，草稿已保留。
+          <button type="button" className={styles.refreshBtn} disabled={isSaving || reloading} onClick={() => void reloadWindow()}>拉取新日期范围</button>
+        </p>}
+        {windowReview && !windowRejected && <button type="button" className={styles.refreshBtn}
+          disabled={isSaving || reloading || windowNeedsRebase || draftRevisionChanged} onClick={() => setWindowReview(null)}>
+          {draftMode === 'unavailable'
+            ? `确认新范围（至 ${formatNightShort(snapshot.nights[snapshot.nights.length - 1].dateKey)}）都没空`
+            : `已核对新日期范围（至 ${formatNightShort(snapshot.nights[snapshot.nights.length - 1].dateKey)}）`}
         </button>}
-        {isDirty && draftRevision.current !== snapshot.viewer.mineRevision && !saveError && (
+        {draftRevisionChanged && !saveError && (
           <p role="status" className={styles.browserHint}>其他设备已更新日程，本机草稿仍保留。
             <button type="button" className={styles.refreshBtn} onClick={() => setConfirmReload(true)}>查看最新日程</button>
           </p>
@@ -872,6 +918,11 @@ export function ScheduleEditor({
                   拉取最新日程
                 </button>
               )}
+              {windowRejected && (
+                <button type="button" className={styles.refreshBtn} disabled={isSaving || reloading} onClick={() => void reloadWindow()}>
+                  拉取新日期范围
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -881,7 +932,7 @@ export function ScheduleEditor({
             type="button"
             className={styles.secondaryGhostBtn}
             onClick={toggleUnavailable}
-            disabled={isSaving || reloading}
+            disabled={isSaving || reloading || windowNeedsRebase}
           >
             {draftMode === 'unavailable' ? '改回有空' : '都没空'}
           </button>
@@ -889,7 +940,7 @@ export function ScheduleEditor({
           <button
             type="button"
             className={styles.primaryBtn}
-            disabled={isSaving || reloading || reviewUnavailable}
+            disabled={isSaving || reloading || windowSaveBlocked}
             onClick={() => void handleSave()}
           >
             {isSaving

@@ -4,6 +4,7 @@ import { formatNightShort, formatSlotInNight, slotToShanghaiParts } from '../src
 import type { Candidate, GameTag } from '../src/original/domain/types';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { FeedbackReceipt } from './components/SuggestionBox';
+import type { ReservationCreation, ReservationCreateRequest } from './reservation-create';
 import { appVersion, errorDetails, queueFeedback } from './feedback';
 import {
   apiRequest,
@@ -456,6 +457,9 @@ export function PushSettings({ token, apiBase }: { token: string; apiBase: strin
 type ReservationProps = {
   draft: ReservationDraft | null;
   onDraftConsumed: () => void;
+  creation: ReservationCreation | null;
+  onCreate: (request: ReservationCreateRequest | null) => Promise<void>;
+  onChooseNewTime: () => void;
   now: number;
   clientClock?: number;
   me: string;
@@ -472,6 +476,9 @@ type ReservationProps = {
 export function ReservationPanel({
   draft,
   onDraftConsumed,
+  creation,
+  onCreate,
+  onChooseNewTime,
   now: serverNow,
   clientClock,
   me,
@@ -484,11 +491,13 @@ export function ReservationPanel({
   busy,
   write,
 }: ReservationProps) {
-  const [from, setFrom] = useState<number | null>(null);
-  const [duration, setDuration] = useState(2);
+  // If the panel unmounted, return to the exact outstanding request rather than a new default time.
+  const carried = creation?.kind !== 'saved' ? creation?.attempt.request : undefined;
+  const [from, setFrom] = useState<number | null>(carried?.from ?? null);
+  const [duration, setDuration] = useState(carried ? carried.to - carried.from : 2);
   const [edit, setEdit] = useState<Reservation | null>(null);
-  const [selectedGame, setGame] = useState<GameTag>(game);
-  const [title, setTitle] = useState(custom);
+  const [selectedGame, setGame] = useState<GameTag>(carried?.game ?? game);
+  const [title, setTitle] = useState(carried?.title ?? custom);
   const [cancelTarget, setCancelTarget] = useState<Reservation | null>(null);
   const [conflictNotice, setConflictNotice] = useState(false);
   useEffect(() => {
@@ -551,11 +560,32 @@ export function ReservationPanel({
   const customMissing = !edit && selectedGame === 'custom' && !title.trim();
   const exceedsRange = effectiveTo > end;
   const conflict = reservations.find(r => r.id !== edit?.id && r.state !== 'cancelled' && r.from_slot < effectiveTo && r.to_slot > effectiveFrom);
+  const createState = edit ? null : creation;
+  const waitingForCreate = createState?.kind === 'sending' || createState?.kind === 'unknown';
+  const createUnknown = createState?.kind === 'unknown' ? createState : null;
+  const chooseNewTime = createState?.kind === 'choose-new';
+  const needNewStart = chooseNewTime && (from === null || effectiveFrom === createState.attempt.request.from);
+  const original = createState?.attempt.request;
+  const canRetryOriginal = createUnknown && !createUnknown.retryUnavailable &&
+    createUnknown.attempt.request.from * 1800000 > now && createUnknown.attempt.request.to <= end;
+  const saved = createState?.kind === 'saved' ? createState : null;
+  const savedRow = saved && reservations.find(r => r.id === saved.reservation.id);
+  const currentSavedRow = saved && (savedRow && savedRow.revision >= saved.reservation.revision ? savedRow : saved.reservation);
+  const selfConflict = Boolean(saved && conflict?.id === saved.reservation.id &&
+    saved.attempt.request.from === effectiveFrom && saved.attempt.request.to === effectiveTo &&
+    selectedGame === saved.attempt.request.game &&
+    (selectedGame !== 'custom' || title.trim() === saved.attempt.request.title));
   const nextFreeStart = staleStart ? dayGroups.flatMap(day => day.slots).find(slot =>
     slot + duration <= end && !reservations.some(r => r.id !== edit?.id && r.state !== 'cancelled'
       && r.from_slot < slot + duration && r.to_slot > slot)) : undefined;
   const valid = !staleStart && !exceedsRange && !customMissing && !conflict &&
-    !editUnavailable && !newerEdit && !unchangedEdit;
+    !editUnavailable && !newerEdit && !unchangedEdit && !waitingForCreate && !needNewStart;
+
+  function viewReservation(id: string) {
+    const element = document.getElementById('reservation-' + id);
+    element?.focus({ preventScroll: true });
+    element?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -566,19 +596,18 @@ export function ReservationPanel({
       setSlotTick(value => value + 1);
       return;
     }
-    const ok = edit
-      ? await write(
-          `/api/reservations/${edit.id}/change`,
-          { revision: edit.revision, from: effectiveFrom, to: effectiveTo },
-          true,
-          `res-edit-${edit.id}`,
-        )
-      : await write(
-          '/api/reservations',
-          { game: selectedGame, title: title.trim(), from: effectiveFrom, to: effectiveTo },
-          true,
-          'res-create',
-        );
+    if (!edit) {
+      setConflictNotice(false);
+      if (from === null) setFrom(effectiveFrom);
+      await onCreate({ game: selectedGame, title: title.trim(), from: effectiveFrom, to: effectiveTo });
+      return;
+    }
+    const ok = await write(
+      `/api/reservations/${edit.id}/change`,
+      { revision: edit.revision, from: effectiveFrom, to: effectiveTo },
+      true,
+      `res-edit-${edit.id}`,
+    );
     if (ok) { setEdit(null); setConflictNotice(false); }
     else setConflictNotice(true);
   }
@@ -713,13 +742,49 @@ export function ReservationPanel({
         </div>
 
         {from === null && <p className="fieldHint">默认从下一个半小时开始，可自行选择时间。</p>}
-        {staleStart && <div role="status" className="stackForm">
+        {staleStart && !waitingForCreate && <div role="status" className="stackForm">
           <p className="fieldError">原选时间 {formatSlotStamp(effectiveFrom)} 已失效，请重新选择。</p>
           {nextFreeStart !== undefined && <button type="button" className="btnGhostSm" onClick={() => setFrom(nextFreeStart)}>
             改选 {formatSlotStamp(nextFreeStart)}
           </button>}
         </div>}
-        {!staleStart && conflict && <div className="stackForm"><p role="alert" className="fieldError">这个时间已有预约</p><button type="button" className="btnGhostSm" onClick={() => { const el=document.getElementById('reservation-'+conflict.id); el?.focus({preventScroll:true}); el?.scrollIntoView?.({behavior:'smooth',block:'start'}); }}>查看该预约</button></div>}
+        {!staleStart && conflict && !selfConflict && <div className="stackForm"><p role="alert" className="fieldError">这个时间已有预约</p><button type="button" className="btnGhostSm" onClick={() => viewReservation(conflict.id)}>查看该预约</button></div>}
+        {createState?.kind === 'sending' && original && <p role="status" className="helperText">
+          正在提交预约：{formatSlotStamp(original.from)} 至 {formatSlotStamp(original.to)}。
+        </p>}
+        {createUnknown && original && <div className="stackForm">
+          <p role="status" className="helperText">
+            尚未收到原预约回执，结果未知：{formatSlotStamp(original.from)} 至 {formatSlotStamp(original.to)}。
+            {original.from * 1800000 <= now ? '原开始时间已到，不能重试创建。' :
+              !canRetryOriginal ? '当前不能继续重试原预约。' : '可以重试同一个预约请求，不会改用其他时间。'}
+            请先核对下方预约列表。
+          </p>
+          <div className="actionRow">
+            {canRetryOriginal && <button type="button" className="btnSecondary" disabled={busy} onClick={() => {
+              if (original.from * 1800000 <= currentTime()) {
+                setSlotTick(value => value + 1);
+                return;
+              }
+              void onCreate(null);
+            }}>重试原预约</button>}
+            <button type="button" className="btnGhostSm" disabled={busy} onClick={onChooseNewTime}>核对后另选时间</button>
+          </div>
+        </div>}
+        {chooseNewTime && original && <p role="status" className="helperText">
+          原预约（{formatSlotStamp(original.from)} 至 {formatSlotStamp(original.to)}）结果仍未知。
+          请选择不同的开始时间，再发起新预约；这不会取消原请求。
+        </p>}
+        {currentSavedRow && <div className="stackForm">
+          <p role="status" className="statusBanner">
+            {currentSavedRow.state === 'cancelled' ? '原预约已发起，现已取消' :
+              currentSavedRow.state === 'confirmed' ? '已发起预约，三人已确认' :
+              currentSavedRow.from_slot * 1800000 > now ? '已发起预约，待队友确认' : '已发起预约'}：
+            {currentSavedRow.title}，{formatSlotStamp(currentSavedRow.from_slot)} 至 {formatSlotStamp(currentSavedRow.to_slot)}。
+          </p>
+          {savedRow && <div className="actionRow">
+            <button type="button" className="btnGhostSm" onClick={() => viewReservation(savedRow.id)}>查看预约</button>
+          </div>}
+        </div>}
         {editUnavailable && <p role="status" className="fieldError">{editUnavailable}</p>}
         {newerEdit && (
           <div className="stackForm">
@@ -737,15 +802,13 @@ export function ReservationPanel({
         )}
         {!editUnavailable && !newerEdit && unchangedEdit && !staleStart &&
           <p className="fieldHint">起止时间没有变化，无需提交改期。</p>}
-        {conflictNotice && !conflict && !newerEdit && !editUnavailable && (
-          <p role="status" className="helperText">{edit
-            ? '提交未成功，已保留你选的时间。可刷新小队数据后重试。'
-            : '提交未成功，请检查顶部提示，或改选其他时段后重试。'}</p>
+        {edit && conflictNotice && !conflict && !newerEdit && !editUnavailable && (
+          <p role="status" className="helperText">提交未成功，已保留你选的时间。可刷新小队数据后重试。</p>
         )}
         {exceedsRange && <p className="fieldError">结束时间超出了未来 7 天范围，请缩短时长或提前开始时间。</p>}
 
         <button type="submit" className="btnPrimary btnFull" disabled={busy || !valid}>
-          {edit ? '提交改期（其他两人需重新确认）' : '发起预约'}
+          {edit ? '提交改期（其他两人需重新确认）' : chooseNewTime ? '发起新预约' : '发起预约'}
         </button>
       </form>
 

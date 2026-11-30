@@ -1,6 +1,6 @@
 import {nativeLanding} from './native-links.mjs';
 import {authenticate,login,account,allowAttempt} from './auth.mjs';
-import {MEMBER_IDS,REPLIES,GAMES,normalizeSchedule,replyColumn,mutationValid,secretValid,digest,newToken,inviteView} from './logic.mjs';
+import {MEMBER_IDS,REPLIES,GAMES,dayStart,normalizeSchedule,replyColumn,mutationValid,secretValid,digest,newToken,inviteView} from './logic.mjs';
 import {latestVersion, ReleaseError} from './version.mjs';
 import {acceptFeedback} from './feedback.mjs';
 import {encryptSpt,validSpt} from './spt.mjs';
@@ -128,6 +128,12 @@ export default {async fetch(req,env,ctx){
    let template=JSON.parse(current.template_json||'[]'),days=JSON.parse(current.override_days_json||'[]'),picks=JSON.parse(current.schedule_json||'[]');
    try{
     if(path==='/api/schedule'){
+     // A full seven-day replacement must use the window the editor showed. Keep
+     // the original marker-omitting APKs and the accepted-mutation replay above.
+     if(b.windowStart!==undefined){
+      if(!Number.isSafeInteger(b.windowStart))return json({error:'invalid_schedule'},400);
+      if(b.windowStart!==dayStart(now))return json({error:'schedule_window_conflict'},409);
+     }
      if(b.unavailable!==undefined&&typeof b.unavailable!=='boolean')return json({error:'invalid_schedule'},400);
      const explicit=b.unavailable===true||(b.unavailable===undefined&&Array.isArray(b.picks)&&b.picks.length===0);
      if(explicit&&Array.isArray(b.picks)&&b.picks.some(p=>p?.to>Math.ceil(now/1800000)))return json({error:'invalid_schedule'},400);

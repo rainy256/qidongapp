@@ -84,6 +84,7 @@ export type ReservationDraft = { game: GameTag; title: string; from: number | nu
 
 export type Snapshot = {
   clientClock?: number;
+  scheduleWindowReady?: boolean; // Local: the retained own schedule covers the displayed seven days.
   features?: { rebook: boolean };
   reservations: Reservation[];
   reservationMessages: ReservationMessage[];

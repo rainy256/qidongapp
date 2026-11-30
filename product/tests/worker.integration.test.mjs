@@ -189,3 +189,96 @@ test('availability and arrival promises persist without duplicate notifications'
   assert.equal((await req('/api/state','m1')).data.invites[0].r3,'30');assert.equal((await req('/api/state','m1')).data.invites[0].r3_eta,null);
  }finally{db.close();}
 });
+
+const scheduleBeforeSix=Date.parse('2026-11-29T05:59:59+08:00');
+const scheduleAfterSix=Date.parse('2026-11-29T06:00:01+08:00');
+const oldScheduleWindow=dayStart(scheduleBeforeSix), newScheduleWindow=dayStart(scheduleAfterSix);
+const incomingSaturday=oldScheduleWindow+336;
+const oldSaturdayTemplate={from:oldScheduleWindow+30,to:oldScheduleWindow+34};
+const newSaturdayTemplate={from:incomingSaturday+30,to:incomingSaturday+34};
+const oldSunday={from:newScheduleWindow+28,to:newScheduleWindow+30};
+const newSunday={from:newScheduleWindow+30,to:newScheduleWindow+32};
+const saturdayTemplate=[{day:6,from:30,to:34}];
+
+async function boundaryScheduleFixture(oldFirstHasTime){
+ const {db,env}=setup();
+ const token=mut().replaceAll('-','')+mut().replaceAll('-','');
+ db.prepare("UPDATE app_members SET token_hash=? WHERE id='m1'").run(await digest(token));
+ const request=async(path,input)=>{
+  const response=await worker.fetch(new Request('https://fixture.invalid'+path,{
+   method:input?'POST':'GET',
+   headers:{Authorization:'Bearer '+token},
+   ...(input?{body:JSON.stringify(input)}:{}),
+  }),env,{waitUntil(){throw Error('No notifications expected from a schedule save');}});
+  return {status:response.status,data:await response.json()};
+ };
+ const rows=()=>({
+  members:db.prepare('SELECT id,schedule_revision,schedule_mutation,schedule_json FROM app_members ORDER BY id').all(),
+  weekly:db.prepare('SELECT member_id,template_json,override_days_json FROM app_weekly ORDER BY member_id').all(),
+ });
+ try{
+  assert.equal((await request('/api/schedule/template',{template:saturdayTemplate,revision:0,mutation:mut()})).status,200);
+  // A marker-omitting APK must still be able to save in its current window.
+  const saved=await request('/api/schedule',{revision:1,mutation:mut(),unavailable:false,
+   picks:oldFirstHasTime?[oldSaturdayTemplate,oldSunday]:[oldSunday]});
+  assert.equal(saved.status,200);
+  assert.equal(saved.data.schedule_revision,2);
+  assert.equal(saved.data.overrideDays.includes(oldScheduleWindow),!oldFirstHasTime);
+  return {db,request,rows};
+ }catch(e){db.close();throw e;}
+}
+
+for(const oldFirstHasTime of [false,true])for(const unavailable of [false,true]){
+ test(`expired seven-day replacement is read-only (old first day has time: ${oldFirstHasTime}; all unavailable: ${unavailable})`,async()=>{
+  const realNow=Date.now;
+  let db,clock=scheduleBeforeSix;
+  Date.now=()=>clock;
+  try{
+   const fx=await boundaryScheduleFixture(oldFirstHasTime);db=fx.db;
+   const before=fx.rows();
+   const input={revision:2,mutation:mut(),unavailable,windowStart:oldScheduleWindow,picks:[
+    ...(oldFirstHasTime?[oldSaturdayTemplate]:[]),...(!unavailable?[newSunday]:[]),
+   ]};
+   clock=scheduleAfterSix;
+   assert.deepEqual(await fx.request('/api/schedule',input),{status:409,data:{error:'schedule_window_conflict'}});
+   assert.deepEqual(fx.rows(),before);
+   const fresh=(await fx.request('/api/state')).data.members.find(m=>m.id==='m1');
+   assert.equal(fresh.schedule_revision,2);
+   assert.deepEqual(fresh.schedule,[oldSunday,newSaturdayTemplate]);
+   assert(fresh.overrideDays.includes(incomingSaturday)===false);
+   // Only a new operation, explicitly bound to the reviewed dates, may change them.
+   const accepted=await fx.request('/api/schedule',{revision:2,mutation:mut(),unavailable,windowStart:newScheduleWindow,
+    picks:unavailable?[]:[newSunday,newSaturdayTemplate]});
+   assert.equal(accepted.status,200);
+   assert.equal(accepted.data.schedule_revision,3);
+   assert.deepEqual(accepted.data.template,saturdayTemplate);
+   assert.deepEqual(accepted.data.schedule,unavailable?[]:[newSunday,newSaturdayTemplate]);
+   assert.equal(accepted.data.overrideDays.includes(incomingSaturday),unavailable);
+   assert.deepEqual(fx.rows().members.slice(1),before.members.slice(1));
+  }finally{Date.now=realNow;db?.close();}
+ });
+}
+
+test('old-window accepted mutation retains its existing replay, but new mutations still need revision and range',async()=>{
+ const realNow=Date.now;
+ let db,clock=scheduleBeforeSix;
+ Date.now=()=>clock;
+ try{
+  const fx=await boundaryScheduleFixture(false);db=fx.db;
+  assert.deepEqual(await fx.request('/api/schedule',{revision:2,mutation:mut(),picks:[newSunday],windowStart:'not-a-slot'}),
+   {status:400,data:{error:'invalid_schedule'}});
+  const input={revision:2,mutation:mut(),picks:[newSunday],unavailable:false,windowStart:oldScheduleWindow};
+  const first=await fx.request('/api/schedule',input);
+  assert.equal(first.status,200);assert.equal(first.data.schedule_revision,3);
+  const before=fx.rows();
+  clock=scheduleAfterSix;
+  const receipt=await fx.request('/api/schedule',input);
+  assert.equal(receipt.status,200);
+  assert.equal(receipt.data.schedule_revision,3);
+  assert.deepEqual(receipt.data.schedule,[newSunday,newSaturdayTemplate]);
+  assert.deepEqual(fx.rows(),before);
+  assert.deepEqual(await fx.request('/api/schedule',{...input,mutation:mut(),windowStart:newScheduleWindow}),
+   {status:409,data:{error:'revision_conflict'}});
+  assert.deepEqual(fx.rows(),before);
+ }finally{Date.now=realNow;db?.close();}
+});
