@@ -26,8 +26,7 @@ import {
   formatSpanInNight,
 } from '../../src/original/domain/time';
 import type { Answer, Night, Pick, RoomSnapshot, Slot, Span } from '../../src/original/domain/types';
-import { OverlapTimeline } from './OverlapTimeline';
-import type { WatchMemberTrack } from './WatchScheduleDial';
+import { WatchScheduleDial, type WatchMemberTrack } from './WatchScheduleDial';
 import { ConfirmDialog } from './ConfirmDialog';
 import { bestFutureSpan, preserveElapsedPicks } from './overlap-layout.mjs';
 
@@ -233,10 +232,6 @@ export function ScheduleEditor({
     ? (draftByNight[activeNight.id] ?? [{ from: null, to: null }])
     : [];
 
-  const activeDraftSpans: Span[] = activeSegments
-    .filter((s): s is { from: Slot; to: Slot } => s.from !== null && s.to !== null && s.to > s.from)
-    .map((s) => ({ from: s.from, to: s.to }));
-
   const effectiveSubmissions = useMemo(() => {
     if (isEditing) {
       const others = snapshot.submissions.filter((s) => s.memberId !== snapshot.viewer.memberId);
@@ -268,11 +263,6 @@ export function ScheduleEditor({
     snapshot.viewer.memberId,
   ]);
 
-  const combinedCells = useMemo(() => {
-    if (!activeNight) return [];
-    return computeOthersSlotAvailability(activeNight, effectiveSubmissions, null);
-  }, [activeNight, effectiveSubmissions]);
-
   const othersCells = useMemo(() => {
     if (!activeNight) return [];
     return computeOthersSlotAvailability(activeNight, snapshot.submissions, snapshot.viewer.memberId);
@@ -290,24 +280,6 @@ export function ScheduleEditor({
     return map;
   }, [effectiveSubmissions, snapshot.nights, earliestStart]);
 
-  const bestActiveNightCandidate = useMemo(() => {
-    if (!activeNight) return null;
-    const recs = recommend({
-      nights: [activeNight],
-      targetPlayers: snapshot.targetPlayers,
-      durationSlots: snapshot.durationSlots,
-      earliestStart,
-      submissions: effectiveSubmissions,
-    });
-    return recs[0] ?? null;
-  }, [
-    activeNight,
-    earliestStart,
-    effectiveSubmissions,
-    snapshot.durationSlots,
-    snapshot.targetPlayers,
-  ]);
-
   const feedback = useMemo(() => {
     if (!isEditing) return null;
     return computeDraftFeedback(snapshot, allDraftPicks, draftMode, isDirty, earliestStart);
@@ -319,13 +291,6 @@ export function ScheduleEditor({
     isDirty,
     snapshot,
   ]);
-
-  const mySavedActiveSpans: Span[] = useMemo(() => {
-    if (!activeNight || mySubmission?.answer.kind !== 'available') return [];
-    return mySubmission.answer.picks
-      .filter((p) => p.nightId === activeNight.id)
-      .map((p) => ({ from: p.from, to: p.to }));
-  }, [activeNight, mySubmission]);
 
   const watchTracks = useMemo<WatchMemberTrack[]>(() => {
     if (!activeNight) return [];
@@ -691,15 +656,10 @@ export function ScheduleEditor({
           <>
             <div className={styles.sectionDivider} />
             {renderDayTabs()}
-            <OverlapTimeline
+            <WatchScheduleDial
               night={activeNight}
-              cells={combinedCells}
               earliestStart={earliestStart}
-              draftSpans={mySavedActiveSpans}
-              showMyTrack={mySubmission.answer.kind === 'available'}
               targetPlayers={snapshot.targetPlayers}
-              durationSlots={snapshot.durationSlots}
-              bestCandidate={bestActiveNightCandidate}
               tracks={watchTracks}
               nowMs={nowMs}
               onJumpNow={jumpToTodayNight}
@@ -887,16 +847,10 @@ export function ScheduleEditor({
           </div>
         )}
 
-        <OverlapTimeline
+        <WatchScheduleDial
           night={activeNight}
-          cells={combinedCells}
           earliestStart={earliestStart}
-          draftSpans={draftMode === 'available' ? activeDraftSpans : []}
-          showMyTrack={true}
-          hasUnsavedDraft={isDirty}
           targetPlayers={snapshot.targetPlayers}
-          durationSlots={snapshot.durationSlots}
-          bestCandidate={bestActiveNightCandidate}
           tracks={watchTracks}
           nowMs={nowMs}
           onJumpNow={jumpToTodayNight}

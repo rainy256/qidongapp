@@ -756,6 +756,12 @@
   font-weight: 750;
 }
 
+.availabilityStatus[data-first='true'] {
+  text-decoration: underline;
+  text-decoration-color: var(--brand-solid);
+  text-underline-offset: 3px;
+}
+
 .availabilityPanel {
   width: 100%;
   padding-top: 2px;
@@ -775,6 +781,20 @@
   gap: 8px;
 }
 
+.ticketHeading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 750;
+  font-size: .78rem;
+  color: var(--brand-soft-ink);
+}
+
+.ticketIssueTime, .starReply {
+  color: var(--ink-secondary);
+  font-size: .7rem;
+}
+
 .ticketIdentityRow {
   display: flex;
   align-items: center;
@@ -790,8 +810,8 @@
 .starTrio {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
+  gap: 3px;
+  padding: 4px 0;
 }
 
 .starUnit {
@@ -799,10 +819,22 @@
   flex-direction: column;
   align-items: center;
   gap: 1px;
-  min-width: 24px;
-  max-width: 44px;
+  flex: 1 1 0;
+  min-width: 0;
 }
 
+.starSetting {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  margin-bottom: 2px;
+  border: 1px solid var(--border-control);
+  border-radius: 50%;
+}
+
+.starUnit.isReady .starSetting { border-color: var(--brand-soft-ink); }
+.starUnit.isWarn .starSetting { border-color: var(--amber-border); }
 .starSvg {
   display: block;
   width: 18px;
@@ -836,7 +868,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 42px;
+  max-width: 100%;
 }
 
 .starUnit.isReady .starLbl {
@@ -854,11 +886,11 @@
 }
 
 .starThread {
-  width: 10px;
+  flex: 0 1 10%;
+  align-self: start;
   height: 0;
   border-top: 1px dashed var(--ticket-dash);
-  margin-bottom: 11px;
-  flex-shrink: 0;
+  margin-top: 12px;
 }
 
 .starThread.isLit {
@@ -996,10 +1028,54 @@
   flex-shrink: 0;
 }
 
-.ticketSummaryRow {
+.ticketStub {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 74px;
+  padding: 4px 3px;
+}
+
+.ticketCount { display: grid; gap: 2px; }
+.ticketCount span, .ticketWaitState { color: var(--ink-secondary); font-size: .85rem; }
+.ticketCount strong {
+  font-family: Georgia, serif;
+  color: var(--ink-primary);
+  font-size: 2rem;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.ticketSeal {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  flex-shrink: 0;
+  width: 76px;
+  height: 62px;
+  margin-inline-end: 2px;
+  transform: rotate(-8deg);
+  line-height: 1;
+  color: var(--amber-ink);
+  border: 3px double currentColor;
+  border-radius: 50%;
+  background: linear-gradient(135deg, transparent 24%, var(--amber-bg) 44%, transparent 78%);
+}
+
+.ticketSeal b {
+  margin: 2px 0;
+  font: 800 1.4rem/1 'Noto Serif CJK SC', serif;
+  letter-spacing: .08em;
+}
+.ticketSeal span, .ticketSeal small { font-size: .57rem; letter-spacing: .12em; }
+@media (prefers-reduced-motion: no-preference) {
+  .ticketSeal { animation: ticketStamp .42s ease-out both; }
+}
+@keyframes ticketStamp {
+  from { transform: translateY(-5px) rotate(-14deg) scale(1.16); opacity: 0; }
+  58% { transform: translateY(1px) rotate(-8deg) scale(.96); opacity: 1; }
+  to { transform: rotate(-8deg); }
 }
 
 .replyPill {
@@ -1201,6 +1277,8 @@
 }
 
 .dialPanel {
+  --dial-arc-edge: #64445c;
+  --dial-arc-glint: #ffecb6;
   align-items: center;
   gap: 10px;
   padding: 12px 10px;
@@ -1208,7 +1286,17 @@
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.55);
 }
 
+.dialPanel.isLightDial[data-half='daytime'] {
+  background: radial-gradient(ellipse at 32% 18%, #fffaf0, #f7f4ee 57%, #f4f0eb);
+}
+
+.dialPanel.isLightDial[data-half='evening'] {
+  background: radial-gradient(ellipse at 38% 20%, #f7f4ff, #f1eff7 57%, #f7f4f5);
+}
+
 .dialPanel.isDarkDial {
+  --dial-arc-edge: #493646;
+  --dial-arc-glint: #ffe4a5;
   box-shadow:
     inset 0 1px 0 rgb(212 198 255 / 0.14),
     inset 0 -18px 34px rgb(8 5 18 / 0.36);
@@ -1222,54 +1310,53 @@
   overflow: visible;
 }
 
-.trDial {
-  overflow: hidden;
-}
-
-.dialReadoutBar {
+.scheduleReading {
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
-  padding: 8px 12px;
-  border-radius: 14px;
+  padding: 11px 12px;
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
+  border-radius: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
-.dialReadoutTime {
-  display: inline-flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  column-gap: 5px;
-  row-gap: 0;
+.readingTimes, .readingOverlap {
+  display: grid;
+  gap: 1px;
 }
 
-.dialReadoutTime > * {
-  white-space: nowrap;
+.readingTimes strong {
+  font-size: clamp(.91rem, 4.4vw, 1.2rem);
+  letter-spacing: -.04em;
 }
 
-.dialReadoutTime strong {
-  font-size: 1.125rem;
-  font-weight: 900;
-  letter-spacing: -0.02em;
-  color: var(--ink-primary);
-}
-
-.dialReadoutTime span {
-  font-size: 0.72rem;
-  font-weight: 700;
+.readingTimes i {
+  padding: 0 3px;
+  font-size: .85rem;
   color: var(--ink-secondary);
+  font-style: normal;
 }
+
+.readingCaption, .readingOverlap small, .ticketCount small {
+  color: var(--ink-secondary);
+  font-size: .7rem;
+}
+
+.readingOverlap {
+  text-align: right;
+  margin-inline-start: auto;
+}
+
+.readingOverlap strong { font-size: .875rem; }
+.readingOverlap[data-full='true'] strong { color: var(--amber-ink); }
 
 .dialSweep {
-  transform-origin: 164px 170px;
+  transform-origin: center;
   transform: rotate(0deg);
-}
-
-.isDarkDial .dialSweep {
-  transform-origin: 170px 170px;
 }
 
 .starDust {
@@ -1340,27 +1427,24 @@
   display: grid;
   width: 100%;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  border-radius: 12px;
+  padding: 7px 0;
 }
 
 .ringKey {
   display: grid;
   justify-items: center;
   gap: 2px;
-  padding: 5px 3px;
-  border: 1px dashed var(--border-control);
-  border-radius: 12px;
+  padding: 1px 4px;
   color: var(--ink-secondary);
-  font-size: 0.6875rem;
+  font-size: .6875rem;
   min-width: 0;
   text-align: center;
 }
 
-.ringKey.isFree {
-  border-color: var(--ring);
-  border-style: solid;
-  background: var(--bg-surface);
-}
+.ringKey + .ringKey { border-inline-start: 1px solid var(--border-hairline); }
 
 .ringKey b {
   display: inline-flex;
@@ -1376,10 +1460,10 @@
 
 .ringKey b::before {
   content: '';
-  width: 7px;
-  height: 7px;
+  width: 9px;
+  height: 3px;
   background: var(--ring);
-  border-radius: 50%;
+  border-radius: 3px;
   flex-shrink: 0;
 }
 
@@ -1546,281 +1630,6 @@
   color: var(--brand-soft-ink);
   border: 1px solid var(--brand-soft-border);
   font-size: 0.84rem;
-}
-
-/* Expandable granular half-hour breakdown inside OverlapTimeline disclosure */
-.adaptiveTimeline {
-  min-width: 0;
-  width: 100%;
-}
-
-.mobileTimelineWrap {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-
-.overlapSegment {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 8px;
-  border-radius: 12px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  min-width: 0;
-}
-
-.overlapRowBlock {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-}
-
-.overlapRowMeta {
-  display: flex;
-  justify-content: space-between;
-  gap: 4px;
-  font-size: 0.72rem;
-  font-weight: 650;
-  color: var(--ink-muted);
-}
-
-.overlapGrid {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-
-.overlapCell {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  min-width: 0;
-  min-block-size: 38px;
-  height: 38px;
-  width: 100%;
-  border: 0;
-  padding: 2px 0 6px;
-  border-radius: 5px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1px;
-  font-size: 0.6875rem;
-  font-weight: 750;
-  line-height: 1;
-  touch-action: manipulation;
-}
-
-.overlapCell.joinLeft {
-  border-top-left-radius: 2px;
-  border-bottom-left-radius: 2px;
-}
-
-.overlapCell.joinRight {
-  border-top-right-radius: 2px;
-  border-bottom-right-radius: 2px;
-}
-
-.overlapLevel_0 {
-  background: #f2eef6;
-  color: #706680;
-  box-shadow: inset 0 0 0 1px rgb(178 166 198 / 0.25);
-}
-
-.overlapLevel_1 {
-  background: linear-gradient(180deg, #eef4ff, #dce7ff);
-  color: #495d91;
-  box-shadow: 0 2px #c2d4fa, inset 0 1px #fff;
-}
-
-.overlapLevel_2 {
-  background: linear-gradient(180deg, #b8afff, #9687f7);
-  color: #28205c;
-  box-shadow: 0 2px #7666df, inset 0 1px rgb(255 255 255 / 0.6);
-}
-
-.overlapLevel_3 {
-  background: linear-gradient(180deg, #8a68f7, #613ed4);
-  color: #fff;
-  box-shadow: 0 2px #4628a8, inset 0 1px rgb(255 255 255 / 0.58);
-}
-
-.overlapCell.isPeakCenter {
-  box-shadow: 0 2px #4628a8, inset 0 1px rgb(255 255 255 / 0.72);
-}
-
-.overlapCell:not(.overlapLevel_0)::before {
-  content: '';
-  position: absolute;
-  inset: 2px 2px auto;
-  height: 40%;
-  border-radius: 3px;
-  background: linear-gradient(180deg, rgb(255 255 255 / 0.48), rgb(255 255 255 / 0.04));
-  z-index: -1;
-  pointer-events: none;
-}
-
-.overlapCell.isMineSlot::after {
-  content: '';
-  position: absolute;
-  left: 20%;
-  right: 20%;
-  bottom: 3px;
-  height: 3px;
-  border-radius: 99px;
-  background: #e86ca8;
-}
-
-.overlapCell.isMidnightSlot {
-  border-left: 2px solid #dc78c2;
-}
-
-.overlapCell[aria-pressed='true'] {
-  outline: 2px solid var(--brand-solid);
-  outline-offset: 1px;
-  z-index: 2;
-}
-
-.overlapCellCount {
-  position: relative;
-  z-index: 1;
-}
-
-.twinkleStar {
-  position: absolute;
-  top: 2px;
-  right: 3px;
-  z-index: 1;
-  font-size: 9px;
-  line-height: 1;
-  color: #fff;
-  text-shadow: 0 0 4px rgb(255 255 255 / 0.8);
-  pointer-events: none;
-}
-
-.overlapShimmer {
-  position: absolute;
-  inset-block: -2px;
-  left: -70%;
-  width: 70%;
-  background: linear-gradient(110deg, transparent, rgb(255 255 255 / 0.42), transparent);
-  pointer-events: none;
-  opacity: 0;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .twinkleStar {
-    animation: overlapTwinkle 2.2s ease-in-out var(--twinkle-delay, 0s) infinite;
-  }
-
-  .overlapShimmer {
-    animation: overlapShimmer 3.6s ease-in-out var(--twinkle-delay, 0s) infinite;
-  }
-}
-
-@keyframes overlapTwinkle {
-  0%,
-  100% {
-    opacity: 0.45;
-    transform: scale(0.85);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.1);
-  }
-}
-
-@keyframes overlapShimmer {
-  0%,
-  52% {
-    transform: translateX(0);
-    opacity: 0;
-  }
-  64% {
-    opacity: 1;
-  }
-  92%,
-  100% {
-    transform: translateX(320%);
-    opacity: 0;
-  }
-}
-
-.overlapTicks {
-  position: relative;
-  min-height: 15px;
-  font-size: 10px;
-  line-height: 15px;
-  color: var(--ink-muted);
-}
-
-.overlapTicks span {
-  position: absolute;
-  transform: translateX(-50%);
-  white-space: nowrap;
-}
-
-.overlapMidnightTick {
-  position: absolute;
-  top: 0;
-  width: 2px;
-  height: 4px;
-  background: #dc78c2;
-}
-
-.overlapReadout {
-  font-size: 0.75rem;
-  color: var(--ink-secondary);
-  overflow-wrap: anywhere;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) .overlapLevel_0 {
-    background: #2e2938;
-    color: #d1c5df;
-    box-shadow: none;
-  }
-  :root:not([data-theme='light']) .overlapLevel_1 {
-    background: linear-gradient(#3c4878, #313b63);
-    color: #dbe3ff;
-    box-shadow: 0 2px #1e2445;
-  }
-  :root:not([data-theme='light']) .overlapLevel_2 {
-    background: linear-gradient(#6e5fc9, #5d50ad);
-    color: #fff;
-    box-shadow: 0 2px #3f3480;
-  }
-  :root:not([data-theme='light']) .overlapLevel_3 {
-    background: linear-gradient(#a88bff, #7652d6);
-    color: #fff;
-    box-shadow: 0 2px #4f339a;
-  }
-}
-
-:root[data-theme='dark'] .overlapLevel_0 {
-  background: #2e2938;
-  color: #d1c5df;
-  box-shadow: none;
-}
-:root[data-theme='dark'] .overlapLevel_1 {
-  background: linear-gradient(#3c4878, #313b63);
-  color: #dbe3ff;
-  box-shadow: 0 2px #1e2445;
-}
-:root[data-theme='dark'] .overlapLevel_2 {
-  background: linear-gradient(#6e5fc9, #5d50ad);
-  color: #fff;
-  box-shadow: 0 2px #3f3480;
-}
-:root[data-theme='dark'] .overlapLevel_3 {
-  background: linear-gradient(#a88bff, #7652d6);
-  color: #fff;
-  box-shadow: 0 2px #4f339a;
 }
 
 /* Pill tabs (Reservation day picker & WeeklyTemplate day picker) */

@@ -2,6 +2,7 @@
 import { act, Profiler, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { WatchScheduleDial } from '../components/WatchScheduleDial';
 import { HomeView } from '../components/HomeView';
 import { ScheduleEditor } from '../components/ScheduleEditor';
 import { PushSettings, ReservationPanel, VersionSettings } from '../features';
@@ -276,6 +277,57 @@ function schedule(day: number, revision: number): RoomSnapshot {
     roomRevision:revision, closedAt:null, syncedAt:new Date(day * slotMs).toISOString(),
     viewer:{memberId:'m1', canClose:false, mineRevision:revision}, submissions:[] };
 }
+
+it('查看和编辑日程都用表盘选时，连续按方向键可跨午夜查看下一格', () => {
+  const snapshot = schedule(six, 1);
+  const mine = {
+    memberId: 'm1', nickname: '我', updatedAt: snapshot.syncedAt,
+    answer: {kind: 'available' as const, picks: [{nightId: snapshot.nights[0].id, from: six + 35, to: six + 38}]},
+  };
+  render(<ScheduleEditor visible isDirty={false} setIsDirty={vi.fn()} snapshot={{...snapshot, submissions:[mine]}}
+    explicitlyUnavailable={false} earliestStart={six} isSaving={false} saveError={null}
+    onSave={vi.fn()} onClearError={vi.fn()} onRefreshLatest={async () => false}/>);
+  const selected = () => host.querySelector<SVGPathElement>('.dialHit[aria-pressed="true"]')!;
+  for (const editing of [false, true]) {
+    if (editing) click('修改时间');
+    expect(host.textContent).not.toContain('展开完整剩余时间轴');
+    click('日间');
+    expect(host.querySelectorAll('.dialHit')).toHaveLength(24);
+    expect(host.querySelector('.orbitDial')?.getAttribute('aria-label')).toContain('日间');
+    click('晚间');
+    const beforeMidnight = host.querySelectorAll<SVGPathElement>('.dialHit')[11];
+    act(() => beforeMidnight.dispatchEvent(new MouseEvent('click', {bubbles:true})));
+    beforeMidnight.focus();
+    for (const start of ['00:00', '00:30']) {
+      act(() => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight', bubbles:true})));
+      expect(selected()).toBe(document.activeElement);
+      expect(selected().getAttribute('aria-label')).toContain('次日 ' + start);
+    }
+  }
+});
+
+it('连续空闲读到真实终点，跨半日和午夜，遇到空档即停止', () => {
+  const night = schedule(six, 1).nights[0];
+  const tracks = ['我', '小王', '阿杰'].map((nickname, i) => ({
+    id: String(i), nickname, isMe: i === 0,
+    slots48: Array.from({ length:48 }, (_, k) => i < 2 || (k >= 23 && k < 26) || (k >= 35 && k < 38)),
+  }));
+  render(<WatchScheduleDial tracks={tracks} night={night} earliestStart={six} targetPlayers={3}/>);
+  const read = () => host.querySelector('.readingOverlap')!.textContent;
+  const pick = (i: number) => act(() => host.querySelectorAll('.dialHit')[i].dispatchEvent(new MouseEvent('click', {bubbles:true})));
+  click('日间');
+  pick(23);
+  expect(read()).toContain('至 19:00连续 1 小时 30 分钟');
+  click('晚间');
+  pick(11);
+  expect(read()).toContain('至 次日 01:00连续 1 小时 30 分钟');
+  pick(12);
+  expect(read()).toContain('连续 1 小时');
+  pick(14);
+  expect(read()).toContain('2 / 3 人有空');
+  expect(host.querySelector('.linkedArc')).toBeNull();
+});
+
 it('快捷填充确认、切页、窗口滚动和异设备更新均保留仍有效的草稿及原 revision', async () => {
   const save = vi.fn(async () => false);
   function Editor({day, revision, visible}: {day: number; revision: number; visible: boolean}) {
@@ -335,6 +387,28 @@ it('整周没空的草稿跨日后须确认扩展进来的日期', async () => {
 const homeSnap: Snapshot = { now:six * slotMs, clientClock:0, me:{id:'m1',nickname:'A'},
   members:[{id:'m1',nickname:'A',last_seen:null,schedule:[],schedule_revision:1}],
   invites:[], reservations:[], nudges:[], messages:[], reservationMessages:[] };
+it('首页标出并列先结束的成员，只有已集结的有效车票盖章', () => {
+  const until = homeSnap.now + 3600000;
+  const members = ['我', '小王', '阿杰'].map((nickname, i) => ({
+    ...homeSnap.members[0], id: 'm' + (i + 1), nickname, available_until: i === 0 ? until + 3600000 : until,
+  }));
+  const invite = {id:'ride', creator:'m1', game:'apex' as const, title:'Apex', created_at:homeSnap.now,
+    expires_at:until, revision:1, r1:'ready', r2:'ready', r3:'5', status:'pending' as const};
+  const pane = (snap: Snapshot) => <HomeView snap={snap} active={false} reconnecting={false} game="apex" custom=""
+    busy={false} busyKey={null} onGameChange={vi.fn()} onCustomChange={vi.fn()} candidates={[]} onRebook={vi.fn()} write={vi.fn()}/>;
+  const snap = {...homeSnap, clientClock:undefined, members, invites:[invite]};
+  render(pane(snap));
+  expect(host.textContent).toContain('小王、阿杰 07:00 先结束');
+  expect(host.querySelectorAll('.availabilityStatus[data-first="true"]')).toHaveLength(2);
+  expect(host.querySelector('.ticketSeal')).toBeNull();
+  const ready = {...invite, r3:'ready', status:'assembled' as const};
+  render(pane({...snap, invites:[ready]}));
+  expect(host.querySelector('.ticketSeal')?.textContent).toContain('三人到齐');
+  render(pane({...snap, now:until, invites:[ready]}));
+  expect(host.querySelector('.ticketSeal')).toBeNull();
+  expect(host.querySelectorAll('.availabilityStatus[data-first="true"]')).toHaveLength(0);
+});
+
 it('空闲首页一分钟只更新一次，同步年龄、到期边界和前后台状态正确', () => {
   vi.useFakeTimers({toFake:['setTimeout','clearTimeout','setInterval','clearInterval','performance']});
   const commits = vi.fn();

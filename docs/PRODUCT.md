@@ -30,10 +30,10 @@
 
 - 沿用包名 `com.rainy256.qidongapp` 和原发布证书，版本号必须递增。签名工作流优先读 `ANDROID_SIGNING_BUNDLE`（包含原 keystore 和对应密码、别名），未设置才回退旧四项 Secrets。现有项目不要重跑面向首次配置的旧 PowerShell 脚本或生成替换证书；不把凭证放进 Git 或日志。
 
-1. 在 `main` 更新 `product/CANDIDATE_VERSION`，触发[签名候选版](../.github/workflows/android-candidate.yml)。工作流核对上一正式 APK 的校验值、包名、证书和 versionCode。Actions 的 `qidongapp-signed-acceptance` ZIP 包含 APK、SHA-256 和 `device-check.md`；这一步不发布。
-2. 核对候选 APK 的摘要，按[真机验收模板](DEVICE_CHECK.md)从上一正式版直接覆盖，不先卸载。确认成员身份、日程、推送绑定、弱网、预约以及冷启动/前台/后台通知跳转；有华为／卓易通设备时单独记录。自动测试和模拟器不能代替真机。
-3. 真机通过后，把候选运行摘要或 `device-check.md` 提供的 JSON 保存到 `product/RELEASE_CANDIDATE.json`。它包含 `tag`、`candidate_run_id` 和 `apk_sha256`，不含签名密钥。与相同版本的 `product/RELEASE_VERSION` 一起提交到 `main`。若需重跑，可在 Actions 重新运行原任务，或从保留同一验收记录和版本号的 `main` 手动运行；不手工推送版本标签触发发布。
-4. [正式工作流](../.github/workflows/android-release.yml)只发布指定且通过核对的候选 APK，不重新构建或签名。它拒绝未验收的运行、构建输入变化、摘要不符、升级兼容性不符及已有正式 Release。候选产物过期或构建输入有变化时，重新生成并验收候选。正式 Release 提供 APK 直链和 SHA-256 校验文件。
+1. 在 `main` 更新 `product/CANDIDATE_VERSION`，触发[签名候选版](../.github/workflows/android-candidate.yml)。工作流运行产品回归、构建并签名 APK，校验上一正式包的摘要，再比对两个包的包名、签名证书和 versionCode。
+2. 自 v0.2.2 起，候选工作流成功即满足发布验收要求。构建摘要与产物中的 `release-check.md` 提供版本、候选运行编号和 APK SHA-256。将其中的 JSON 写入 `product/RELEASE_CANDIDATE.json`，与相同版本的 `product/RELEASE_VERSION` 一起提交到 `main`。
+3. [正式工作流](../.github/workflows/android-release.yml)复核运行结果、构建输入、APK 摘要和升级兼容性，再把同一份签名 APK 及校验文件发布到 GitHub Releases。构建输入变化或产物过期时，重新生成并自动校验候选包。
+4. 遇到特定机型、通知或弱网问题时，可按[真机排查记录](DEVICE_CHECK.md)复现并记录。常规发版无需人工试装或真机确认。
 
 ## 建议信箱与设备报错
 

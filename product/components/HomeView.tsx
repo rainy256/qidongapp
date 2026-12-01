@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react';
-import { BellRing, Check, ChevronDown, Clock, Send, Sparkles } from 'lucide-react';
+import { BellRing, Check, ChevronDown, Clock, Send, Sparkles, Ticket } from 'lucide-react';
 import { AvatarDot } from '../../src/original/components/AvatarChip';
 import { GameStickerArt, HeroSquadIllustration } from '../../src/original/components/GameArtwork';
 import ticket from '../../src/original/components/RecommendationCard.module.css';
@@ -259,6 +259,12 @@ export function HomeView({
   const activeInvites = invites.filter(i => i.status !== 'expired');
   const expiredInvites = invites.filter(i => i.status === 'expired');
   const callable = snap.members.filter(m => (m.available_until ?? 0) > now);
+  const firstUntil = callable.length === 3 ? Math.min(...callable.map(m => m.available_until!)) : null;
+  const firstMembers = callable.filter(m => m.available_until === firstUntil);
+  const firstNames = firstMembers.map(m => m.id === snap.me.id ? '我' : m.nickname).join('、');
+  const callableSummary = firstUntil === null ? null : firstMembers.length === 3
+    ? `三人现在都可喊 · 都到 ${relativeTime(firstUntil, now)}`
+    : `三人现在都可喊 · ${firstNames} ${relativeTime(firstUntil, now)} 先结束`;
   const onlineCount = snap.members.filter(m => Boolean(m.last_seen && now - m.last_seen < 90000)).length;
   const missing = snap.members.filter(m => (m.available_until ?? 0) <= now);
   const me = snap.members.find(m => m.id === snap.me.id);
@@ -392,59 +398,8 @@ export function HomeView({
       >
         <div className={ticket.ticketTop}>
           <div className="ticketTopRow">
-            <span
-              className={
-                isAssembled
-                  ? ticket.readyBadge
-                  : isPending
-                    ? readyCount >= 2
-                      ? ticket.readyBadge
-                      : ticket.amberBadge
-                    : ticket.neutralBadge
-              }
-            >
-              <Sparkles size={12} aria-hidden="true" />
-              <span>
-                {isAssembled
-                  ? `集结成功 · ${readyCount}/${totalCount}`
-                  : inv.status === 'expired'
-                    ? '已过期'
-                    : `等待队友 · ${readyCount}/${totalCount}`}
-              </span>
-            </span>
-
-            <div className="starTrio" role="list" aria-label={starAriaLabel}>
-              {memberStates.map((s, idx) => {
-                const prevReady = idx > 0 && memberStates[idx - 1].starKind === 'ready';
-                const threadLit = prevReady && s.starKind === 'ready';
-                const unitClass =
-                  s.starKind === 'ready'
-                    ? 'isReady'
-                    : s.starKind === 'warn'
-                      ? 'isWarn'
-                      : s.starKind === 'no'
-                        ? 'isNo'
-                        : '';
-                return (
-                  <Fragment key={s.member.id}>
-                    {idx > 0 && (
-                      <span
-                        className={`starThread ${threadLit ? 'isLit' : ''}`}
-                        aria-hidden="true"
-                      />
-                    )}
-                    <div
-                      className={`starUnit ${unitClass}`}
-                      role="listitem"
-                      title={`${s.member.nickname}${s.isMe ? '（我）' : ''}：${s.statusText}`}
-                    >
-                      <TicketStarIcon kind={s.starKind} />
-                      <span className="starLbl">{s.isMe ? '我' : s.member.nickname}</span>
-                    </div>
-                  </Fragment>
-                );
-              })}
-            </div>
+            <span className="ticketHeading"><Ticket size={15} aria-hidden="true" />开黑车票</span>
+            <span className="ticketIssueTime tabular">{formatTimestamp(inv.created_at)}</span>
           </div>
 
           <div className="ticketIdentityRow">
@@ -454,10 +409,44 @@ export function HomeView({
               <p className={`${ticket.roomMeta} tabular`}>
                 <Clock size={11} className="inlineClockIcon" aria-hidden="true" />
                 <span>
-                  {formatTimestamp(inv.created_at)} · 有效至 {formatTimestamp(inv.expires_at)}
+                  {snap.members.find(m => m.id === inv.creator)?.nickname ?? '队友'}发起 · 有效至 {formatTimestamp(inv.expires_at)}
                 </span>
               </p>
             </div>
+          </div>
+
+          <div className="starTrio" role="list" aria-label={starAriaLabel}>
+            {memberStates.map((s, idx) => {
+              const prevReady = idx > 0 && memberStates[idx - 1].starKind === 'ready';
+              const threadLit = prevReady && s.starKind === 'ready';
+              const unitClass =
+                s.starKind === 'ready'
+                  ? 'isReady'
+                  : s.starKind === 'warn'
+                    ? 'isWarn'
+                    : s.starKind === 'no'
+                      ? 'isNo'
+                      : '';
+              return (
+                <Fragment key={s.member.id}>
+                  {idx > 0 && (
+                    <span
+                      className={`starThread ${threadLit ? 'isLit' : ''}`}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <div
+                    className={`starUnit ${unitClass}`}
+                    role="listitem"
+                    title={`${s.member.nickname}${s.isMe ? '（我）' : ''}：${s.statusText}`}
+                  >
+                    <span className="starSetting"><TicketStarIcon kind={s.starKind} /></span>
+                    <span className="starLbl">{s.isMe ? '我' : s.member.nickname}</span>
+                    <small className="starReply">{REPLY_LABELS[s.reply] || s.reply}</small>
+                  </div>
+                </Fragment>
+              );
+            })}
           </div>
         </div>
 
@@ -468,6 +457,21 @@ export function HomeView({
         </div>
 
         <div className={ticket.ticketBottom}>
+          <div className="ticketStub" role="status">
+            <div className="ticketCount">
+              <small>就位人数</small>
+              <span><strong>{readyCount}</strong> / {totalCount}</span>
+            </div>
+            {isAssembled && readyCount === 3 ? (
+              <div className="ticketSeal" aria-label="集结成功，三人到齐">
+                <span aria-hidden="true">✦ ✦ ✦</span><b>集结</b><small>三人到齐</small>
+              </div>
+            ) : (
+              <strong className="ticketWaitState">
+                {inv.status === 'expired' ? '已过期' : myReply === 'pending' ? '等你回复' : waiting ? '保留你的位置' : '等待队友'}
+              </strong>
+            )}
+          </div>
           {isPending && (
             <div className="ticketActionGroup">
               <div className="walletReplies" role="group" aria-label="回复车票状态">
@@ -591,16 +595,6 @@ export function HomeView({
             </div>
           )}
 
-          {!isPending && !showFooter && (
-            <div className="ticketSummaryRow">
-              {memberStates.map((s) => (
-                <span key={s.member.id} className={`replyPill replyPill_${s.reply}`}>
-                  {s.isMe ? '我' : s.member.nickname} · {s.statusText}
-                </span>
-              ))}
-            </div>
-          )}
-
           {nudgeNotice?.inviteId === inv.id && (
             <p role="status" className="inlineNotice">
               {nudgeNotice.text}
@@ -652,9 +646,7 @@ export function HomeView({
             <p className="heroSquadSub tabular">
               {nextCandidate
                 ? `近期三人有空：${relativeTime(nextCandidate.firstStart * 1800000, now)}–${relativeTime(nextCandidate.availableUntil * 1800000, now)}`
-                : callable.length === snap.members.length && snap.members.length > 0
-                  ? `三人现在都可喊，最早到 ${relativeTime(Math.min(...callable.map((m) => m.available_until!)), now)}`
-                  : '点下方状态告诉队友什么时候能喊你'}
+                : callableSummary ?? '点下方状态告诉队友什么时候能喊你'}
             </p>
           </div>
         </div>
@@ -700,7 +692,8 @@ export function HomeView({
                 <span className={`onlinePill ${online ? 'isOnline' : ''}`}>
                   {online ? '近期在线' : '未近期活跃'}
                 </span>
-                <span className={`availabilityStatus tabular ${available ? 'isCallable' : ''}`}>
+                <span data-first={until === firstUntil && firstMembers.length < 3}
+                  className={`availabilityStatus tabular ${available ? 'isCallable' : ''}`}>
                   {available ? `可喊到 ${relativeTime(until, now)}` : '未表态'}
                 </span>
               </div>
@@ -802,10 +795,8 @@ export function HomeView({
             </div>
           )}
 
-          {callable.length === 3 ? (
-            <p className="statusBanner">
-              三人现在都可喊，最早到 {relativeTime(Math.min(...callable.map((m) => m.available_until!)), now)}
-            </p>
+          {callableSummary ? (
+            <p className="statusBanner">{callableSummary}</p>
           ) : callable.length > 0 ? (
             <p className="helperText">
               已有 {callable.length} 人可喊，

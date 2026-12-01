@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { Moon, Sun } from 'lucide-react';
-import { formatNightShort, slotToShanghaiParts } from '../../src/original/domain/time';
+import { formatNightShort, formatSlotInNight, slotToShanghaiParts } from '../../src/original/domain/time';
 import type { Night, Slot } from '../../src/original/domain/types';
 import { useIsDarkTheme } from '../theme';
 
@@ -134,7 +134,6 @@ const TR_ROMANS: readonly (readonly [number, string, number])[] = [
   [270, 'IX', 16.8],
 ];
 const TR_BATON_HOURS = [1, 2, 4, 5, 7, 8, 10, 11] as const;
-const TR_CROWN_FLUTES = [-7.6, -4.6, -1.6, 1.4, 4.4, 7.4] as const;
 const TR_RIBBON_D =
   'M-30.5 2.35 Q-17.2 -1.2 -8.5 -1.85 Q-5.7 -2.05 -4.2 -3 ' +
   'M30.5 2.35 Q17.2 -1.2 8.5 -1.85 Q5.7 -2.05 4.2 -3 ' +
@@ -184,30 +183,28 @@ const { TR_FLAKE_PATHS, TR_GLINTS } = (() => {
   return { TR_FLAKE_PATHS: flakePaths, TR_GLINTS: glints };
 })();
 
-const TR_PRISM_FACETS = Array.from({ length: 16 }, (_, k) => {
-  const cx = 164;
-  const cy = 170;
-  const a = k * 22.5;
-  const pt = (radius: number, deg: number) =>
-    polar(cx, cy, radius, deg)
-      .map((v) => v.toFixed(2))
-      .join(',');
-  const p = pt(152.2, a);
-  const q = pt(152.2, a + 22.5);
-  const left = pt(139.6, a);
-  const cut = pt(137.9, a + 12.6);
-  const right = pt(139.6, a + 22.5);
-  const light = Math.cos(((a + 39) * Math.PI) / 180);
-  const facet = light > 0.58 ? 'trSilverFacet' : light > -0.28 ? 'trIndigoFacet' : 'trBlueFacet';
+// Light strikes the upper-left bevel. Only its reflection and the opposite
+// transmitted highlight project past the polished case (radius 155).
+const TR_PRISM_FACETS = Array.from({ length: 16 }, (_, index) => {
+  const angle = (index + 0.5) * 22.5;
+  const incidence = Math.cos((angle + 54) * Math.PI / 180);
+  const highlight = Math.abs(incidence) ** 8;
+  const ridge = (offset: number) => 153.6 + 5.2 * Math.cos((angle + offset + 54) * Math.PI / 180) ** 8;
+  const point = (r: number, deg: number) => polar(0, 0, r, deg).map(n => n.toFixed(2)).join(',');
+  const left = point(ridge(-11.25) - 1.4, -11.25);
+  const right = point(ridge(11.25) - 1.4, 11.25);
+  const outerL = point(ridge(-7.7), -7.7);
+  const outerR = point(ridge(7.7), 7.7);
+  const innerL = point(147.4, -7.7);
+  const innerR = point(147.4, 7.7);
   return {
-    k,
-    p,
-    q,
-    left,
-    cut,
-    right,
-    facet,
-    opacity: (0.31 + 0.12 * light).toFixed(2),
+    angle,
+    body: [left, outerL, outerR, right, innerR, innerL].join(' '),
+    bevel: [left, outerL, outerR, innerL].join(' '),
+    returnFace: [outerR, right, innerR].join(' '),
+    edge: `M${left} L${outerL} L${outerR}`,
+    tint: incidence > 0 ? 'trSilverFacet' : 'trBlueFacet',
+    opacity: 0.45 + 0.47 * highlight,
   };
 });
 
@@ -359,8 +356,32 @@ export function WatchScheduleDial({
   const count = Number(picked.m[0]) + Number(picked.m[1]) + Number(picked.m[2]);
   const selMidDeg = slotDeg(picked.idx + 0.5);
 
-  const cx = isDark ? 170 : 164;
+  const cx = 170;
   const cy = 170;
+
+  const startIndex = picked.absSlot - night.from;
+  let endIndex = startIndex;
+  while (endIndex < 48 && effectiveTracks.every(track => track.slots48[endIndex])) {
+    endIndex++;
+  }
+  const span = endIndex - startIndex;
+  const until = formatSlotInNight(night.from + endIndex, night.dateKey);
+  const hours = Math.floor(span / 2);
+  const duration = [hours > 0 && `${hours} 小时`, span % 2 === 1 && '30 分钟'].filter(Boolean).join(' ');
+  const visibleSlots = Math.min(span, 24 - picked.idx);
+  const arcStart = slotDeg(picked.idx) + 0.9;
+  const arcEnd = slotDeg(picked.idx + visibleSlots) - 0.9;
+  const sharedRadius = isDark ? 124.6 : 126;
+  const [startX, startY] = polar(cx, cy, sharedRadius, arcStart);
+  const [endX, endY] = polar(cx, cy, sharedRadius, arcEnd);
+  const sharedArc = span > 0 && (
+    <g className="linkedArc" pointerEvents="none" aria-hidden="true">
+      <path d={arcPath(cx, cy, sharedRadius, arcStart, arcEnd)} fill="none" stroke="var(--dial-arc-edge)" strokeWidth="3.4" />
+      <path d={arcPath(cx, cy, sharedRadius, arcStart, arcEnd)} fill="none" stroke="var(--dial-arc-glint)" strokeWidth="1.35" />
+      <circle cx={startX} cy={startY} r="2.2" fill="var(--dial-arc-glint)" stroke="var(--dial-arc-edge)" strokeWidth="1" />
+      {visibleSlots === span && <path d={starPath(endX, endY, 4.5, 1.7)} fill="var(--dial-arc-glint)" stroke="var(--dial-arc-edge)" strokeWidth=".9" />}
+    </g>
+  );
 
   const liveNowMs = nowMs ?? earliestStart * MS_SLOT;
   const bj = getBeijingClock(liveNowMs);
@@ -437,6 +458,7 @@ export function WatchScheduleDial({
     }
     if (next !== null) {
       e.preventDefault();
+      e.currentTarget.ownerSVGElement?.querySelectorAll<SVGPathElement>('.dialHit')[next]?.focus();
       handlePickWedge(next);
     }
   };
@@ -457,7 +479,7 @@ export function WatchScheduleDial({
   };
 
   const nowStatusText = nowInRing
-    ? `三针指上线时刻 · 红金标 ${bj.hhmm}`
+    ? `指针指向空闲起点 · 红金标 ${bj.hhmm}`
     : `现在 ${bj.hhmm} · 查看 ${formatNightShort(night.dateKey)}`;
 
   const nowInThisNight = liveNowMs >= night.from * MS_SLOT && liveNowMs < night.to * MS_SLOT;
@@ -523,9 +545,9 @@ export function WatchScheduleDial({
         rehautA: '#2a2f62',
         rehautB: '#181b3c',
         rehautStroke: 'rgb(206 212 255 / 0.32)',
-        dialCenter: '#433a74',
-        dialMid: '#292758',
-        dialEdge: '#17183a',
+        dialCenter: '#476a80',
+        dialMid: '#2a475c',
+        dialEdge: '#142937',
         numMajor: '#f4f2ff',
         numMinor: '#b4b8e2',
         numZero: '#f598c4',
@@ -540,8 +562,8 @@ export function WatchScheduleDial({
         crownA: '#94a2ff',
         crownB: '#f8dc9e',
         crownC: '#f28bc0',
-        coreA: '#2d2856',
-        coreB: '#181634',
+        coreA: '#284453',
+        coreB: '#142632',
         coreRim: 'rgb(220 212 255 / 0.48)',
         coreTitle: '#f6dba0',
         coreTitleMuted: '#a8a4cc',
@@ -673,7 +695,7 @@ export function WatchScheduleDial({
         </button>
       </div>
 
-      <div className={`subCard dialPanel ${isDark ? 'isDarkDial' : 'isLightDial'}`}>
+      <div className={`subCard dialPanel ${isDark ? 'isDarkDial' : 'isLightDial'}`} data-half={half}>
         {isDark ? (
           /* ================================================================
              DARK MODE: Classic Starry Aventurine Celestial Watch
@@ -1122,6 +1144,7 @@ export function WatchScheduleDial({
             />
             <circle cx={cx} cy={cy} r="42.2" fill="none" stroke={starFace.orbitTrack} strokeWidth="0.65" />
 
+            {sharedArc}
             {slots.map((s) => {
               const c = Number(s.m[0]) + Number(s.m[1]) + Number(s.m[2]);
               return (
@@ -1195,7 +1218,7 @@ export function WatchScheduleDial({
           </svg>
         ) : (
           /* ================================================================
-             LIGHT MODE: Faithful "琪亚娜 · 时砾逐光 (Time Runner)" Replica
+             LIGHT MODE: 琪亚娜 · 时砾逐光 (Time Runner) schedule dial
              ================================================================ */
           <>
             <svg
@@ -1220,7 +1243,7 @@ export function WatchScheduleDial({
                   <stop offset="1" stopColor="#dedee0" />
                 </linearGradient>
                 <linearGradient id={id('trChapter')} x2=".85" y2="1">
-                  <stop stopColor="#535461" />
+                  <stop stopColor={isNightFace ? '#45425b' : '#525763'} />
                   <stop offset=".24" stopColor="#333542" />
                   <stop offset=".55" stopColor="#1c1e30" />
                   <stop offset=".82" stopColor="#37394b" />
@@ -1231,38 +1254,23 @@ export function WatchScheduleDial({
                   <stop offset=".54" stopColor="#c9cadd" stopOpacity=".76" />
                   <stop offset="1" stopColor="#808cae" stopOpacity=".24" />
                 </linearGradient>
-                <linearGradient id={id('trIndigoFacet')} x1="0" y1=".15" x2="1" y2=".85">
-                  <stop stopColor="#404a78" stopOpacity=".4" />
-                  <stop offset=".64" stopColor="#9ca9d0" />
-                  <stop offset="1" stopColor="#e1e0ee" />
-                </linearGradient>
                 <linearGradient id={id('trBlueFacet')} x1="0" y1="1" x2="1" y2="0">
                   <stop stopColor="#17223f" />
                   <stop offset=".48" stopColor="#415486" />
                   <stop offset="1" stopColor="#9696b8" stopOpacity=".64" />
                 </linearGradient>
                 <linearGradient id={id('trSilver')} gradientUnits="userSpaceOnUse" x1="-112" y1="-95" x2="108" y2="96">
-                  <stop stopColor="#d6d5d6" />
-                  <stop offset=".18" stopColor="#f8f7f3" />
-                  <stop offset=".33" stopColor="#dfdfe1" />
-                  <stop offset=".52" stopColor="#fffefa" />
-                  <stop offset=".68" stopColor="#eeeced" />
-                  <stop offset=".85" stopColor="#dad9de" />
-                  <stop offset="1" stopColor="#f6f5f3" />
+                  <stop stopColor={isNightFace ? '#c4bfd4' : '#ded4c3'} />
+                  <stop offset=".22" stopColor={isNightFace ? '#f2eff9' : '#fffaf0'} />
+                  <stop offset=".45" stopColor={isNightFace ? '#c9c9dc' : '#e6dfd1'} />
+                  <stop offset=".61" stopColor={isNightFace ? '#f4f3fb' : '#fffdf6'} />
+                  <stop offset="1" stopColor={isNightFace ? '#cfccdf' : '#e7e1d6'} />
                 </linearGradient>
-                <radialGradient id={id('trStone')} cx="35%" cy="29%" r="82%">
-                  <stop stopColor={isNightFace ? '#23243d' : '#293457'} />
-                  <stop offset=".58" stopColor={isNightFace ? '#16172a' : '#1a2240'} />
-                  <stop offset="1" stopColor={isNightFace ? '#0b0c1c' : '#0d132a'} />
+                <radialGradient id={id('trStone')} cx="42%" cy="24%" r="85%">
+                  <stop stopColor={isNightFace ? '#403a69' : '#b8dce1'} />
+                  <stop offset=".53" stopColor={isNightFace ? '#211f40' : '#568cac'} />
+                  <stop offset="1" stopColor={isNightFace ? '#101225' : '#254563'} />
                 </radialGradient>
-                <linearGradient id={id('trCrownMetal')} x1="0" y1="0" x2=".14" y2="1">
-                  <stop stopColor="#686977" />
-                  <stop offset=".16" stopColor="#fffefa" />
-                  <stop offset=".46" stopColor="#c4c4cc" />
-                  <stop offset=".68" stopColor="#838594" />
-                  <stop offset=".81" stopColor="#e0dfe3" />
-                  <stop offset="1" stopColor="#626371" />
-                </linearGradient>
                 <radialGradient id={id('trGem')} cx="29%" cy="22%" r="83%">
                   <stop stopColor="#fbf2ff" />
                   <stop offset=".26" stopColor="#d6c2f1" />
@@ -1397,44 +1405,21 @@ export function WatchScheduleDial({
               </defs>
 
               <g aria-hidden="true" pointerEvents="none">
-                {/* 3 o'clock fluted crown + lavender cabochon gem */}
-                <g transform={`translate(${cx} ${cy})`}>
-                  <rect x="152.4" y="-12.4" width="5.6" height="24.8" rx="1.8" fill={`url(#${id('trCrownMetal')})`} />
-                  <path
-                    d="M156 -10.2 Q160 -11.3 165.5 -9.8 L165.5 9.8 Q160 11.3 156 10.2 Z"
-                    fill={`url(#${id('trCrownMetal')})`}
-                    stroke="#777784"
-                    strokeWidth=".45"
-                  />
-                  {TR_CROWN_FLUTES.map((y) => (
-                    <g key={y}>
-                      <path d={`M156.4 ${y} Q160 ${y - 0.4} 164.6 ${y}`} fill="none" stroke="#555665" strokeWidth=".9" />
-                      <path d={`M156.7 ${y + 0.72} h7.65`} stroke="#f6f5f1" strokeWidth=".55" />
-                    </g>
-                  ))}
-                  <path
-                    d="M164.9 -9.3 C169.8 -8.8 171.4 -4.6 171.4 0 C171.4 4.8 169.7 8.7 164.9 9.3 Z"
-                    fill={`url(#${id('trGem')})`}
-                    stroke="#89818e"
-                    strokeWidth=".45"
-                  />
-                  <path d="M165.2 -8.7 Q167 -1 165.2 8.7" fill="none" stroke="#f7f3f3" strokeWidth=".9" />
-                </g>
-
                 {/* Mirror-polished steel case + dark chapter ring */}
                 <circle cx={cx} cy={cy} r="155" fill={`url(#${id('trCase')})`} filter={`url(#${id('trCaseShadow')})`} />
                 <circle cx={cx} cy={cy} r="154.5" fill="none" stroke="#fcfaf5" strokeWidth=".62" />
                 <circle cx={cx} cy={cy} r="149.7" fill={`url(#${id('trChapter')})`} stroke="#727380" strokeWidth=".55" />
 
-                {/* 16-facet diamond-cut sapphire prism bezel */}
-                {TR_PRISM_FACETS.map((f) => (
-                  <g key={f.k}>
-                    <polygon points={`${f.p} ${f.q} ${f.cut}`} fill={`url(#${id(f.facet)})`} opacity={f.opacity} />
-                    <polygon points={`${f.p} ${f.cut} ${f.left}`} fill="#b4bfe9" opacity="0.07" />
-                    <polygon points={`${f.q} ${f.right} ${f.cut}`} fill="#18203c" opacity="0.22" />
-                    <path d={`M${f.p} L${f.cut}`} fill="none" stroke="#edefff" strokeWidth="0.32" opacity="0.28" />
-                  </g>
-                ))}
+                <g transform={`translate(${cx} ${cy})`}>
+                  {TR_PRISM_FACETS.map(f => (
+                    <g key={f.angle} transform={`rotate(${f.angle})`}>
+                      <polygon points={f.body} fill={`url(#${id(f.tint)})`} opacity={f.opacity} />
+                      <polygon points={f.bevel} fill={isNightFace ? '#d1c9ff' : '#ffebc9'} opacity={f.opacity * 0.48} />
+                      <polygon points={f.returnFace} fill="#424768" opacity=".32" />
+                      <path d={f.edge} fill="none" stroke="#fffdfd" strokeWidth=".78" opacity={f.opacity} />
+                    </g>
+                  ))}
+                </g>
 
                 {/* 60 outer minute ticks + 4 cardinal triangles */}
                 {Array.from({ length: 60 }, (_, m) => {
@@ -1465,8 +1450,8 @@ export function WatchScheduleDial({
                 <g transform={`translate(${cx} ${cy})`}>
                   <g clipPath={`url(#${id('trFaceClip')})`}>
                     <circle r="89.6" fill={`url(#${id('trStone')})`} />
-                    <rect x="-89" y="-89" width="178" height="178" filter={`url(#${id('trStoneGrain')})`} />
-                    {TR_FLAKE_PATHS.map((f, i) => (
+                    {isNightFace && <rect x="-89" y="-89" width="178" height="178" filter={`url(#${id('trStoneGrain')})`} opacity=".68" />}
+                    {isNightFace && TR_FLAKE_PATHS.map((f, i) => (
                       <path
                         key={i}
                         d={f.d}
@@ -1477,9 +1462,26 @@ export function WatchScheduleDial({
                         opacity={f.opacity}
                       />
                     ))}
-                    {TR_GLINTS.map((g, i) => (
+                    {isNightFace && TR_GLINTS.map((g, i) => (
                       <path key={i} className={g.cls} d={g.d} fill="#e2dcff" />
                     ))}
+                    {isNightFace ? (
+                      <g fill="#efe8ff" transform="translate(1 -50)">
+                        <path d="M3 -8 A8 8 0 1 0 8 4 A8 8 0 0 1 3 -8Z" />
+                        <path d={starPath(15, -4, 2.4, .65)} />
+                        <path d={starPath(-15, 9, 1.8, .5)} />
+                      </g>
+                    ) : (
+                      <g transform="translate(1 -50)">
+                        <g fill="none" stroke="#fff0c4">
+                          <circle r="10.4" strokeWidth=".85" />
+                          {Array.from({ length: 16 }, (_, k) => (
+                            <path key={k} d="M0 -13 V-23" strokeWidth=".65" opacity=".68" transform={`rotate(${k * 22.5})`} />
+                          ))}
+                        </g>
+                        <circle r="7.2" fill="#ffe1a0" stroke="#fff4ce" strokeWidth=".9" />
+                      </g>
+                    )}
                     <use href={`#${id('trEmblem')}`} fill="#141420" opacity=".78" />
                     <g filter={`url(#${id('trRecess')})`}>
                       <g mask={`url(#${id('trStamp')})`}>
@@ -1545,8 +1547,8 @@ export function WatchScheduleDial({
                 {/* Active half-hour highlight + 3 slender concentric schedule arcs */}
                 <path
                   d={wedgePath(cx, cy, 89.7, 103.9, slotDeg(picked.idx), slotDeg(picked.idx + 1))}
-                  fill="#7363b5"
-                  opacity=".16"
+                  fill="#7960ad"
+                  opacity=".23"
                 />
                 {memberRingData.map((cfg) => (
                   <g key={cfg.idx}>
@@ -1609,8 +1611,8 @@ export function WatchScheduleDial({
                 <path
                   d={arcPath(cx, cy, 104, slotDeg(picked.idx) + 0.8, slotDeg(picked.idx + 1) - 0.8)}
                   fill="none"
-                  stroke="#75639b"
-                  strokeWidth="1.25"
+                  stroke="#674795"
+                  strokeWidth="2.6"
                   strokeLinecap="round"
                 />
 
@@ -1674,13 +1676,13 @@ export function WatchScheduleDial({
                   paintOrder="stroke"
                 >
                   {hourNums.map((h) => {
-                    const [x, y] = polar(cx, cy, 144, h.deg);
+                    const [x, y] = polar(cx, cy, 140.7, h.deg);
                     return (
                       <text
                         key={h.deg}
                         x={x.toFixed(2)}
                         y={(y + 3).toFixed(2)}
-                        fontSize={h.major ? 9.3 : 8.35}
+                        fontSize={h.major ? 10.1 : 9.2}
                         fill={h.midnight ? '#ffd1e5' : '#f7f6ff'}
                       >
                         {h.txt}
@@ -1690,6 +1692,7 @@ export function WatchScheduleDial({
                 </g>
               </g>
 
+              {sharedArc}
               {slots.map((s) => {
                 const c = Number(s.m[0]) + Number(s.m[1]) + Number(s.m[2]);
                 return (
@@ -1700,7 +1703,7 @@ export function WatchScheduleDial({
                     tabIndex={s.idx === picked.idx ? 0 : -1}
                     aria-pressed={s.idx === picked.idx}
                     aria-label={`${s.nextDay ? '次日 ' : ''}${s.t}至${s.e === '00:00' ? '次日 ' : ''}${s.e}，${c}人有空`}
-                    d={wedgePath(cx, cy, 18, 146, slotDeg(s.idx), slotDeg(s.idx + 1))}
+                    d={wedgePath(cx, cy, 18, 155, slotDeg(s.idx), slotDeg(s.idx + 1))}
                     fill="transparent"
                     onClick={() => handlePickWedge(s.idx)}
                     onKeyDown={(e) => handleWedgeKeyDown(e, s.idx)}
@@ -1714,26 +1717,20 @@ export function WatchScheduleDial({
                 );
               })}
             </svg>
-
-            <div className="dialReadoutBar">
-              <div className="dialReadoutTime tabular">
-                {picked.nextDay && <span>次日</span>}
-                <strong>{picked.t}</strong>
-                <span>
-                  至 {picked.e === '00:00' ? '次日 ' : ''}
-                  {picked.e}
-                </span>
-              </div>
-              <span
-                className={
-                  count >= fullThreshold ? 'badgeSuccess' : count === 2 ? 'badgeAmber' : 'badgeSoft'
-                }
-              >
-                {statusText}
-              </span>
-            </div>
           </>
         )}
+
+        <div className="scheduleReading" aria-live="polite" aria-atomic="true">
+          <div className="readingTimes">
+            <span className="readingCaption">所选半小时</span>
+            <strong>{picked.nextDay ? '次日 ' : ''}{picked.t}<i>–</i>{picked.e === '00:00' ? '次日 ' : ''}{picked.e}</strong>
+          </div>
+          <div className="readingOverlap" data-full={span > 0}>
+            <span className="readingCaption">{span > 0 ? '三人共同空闲' : '这个时段'}</span>
+            <strong>{span > 0 ? '至 ' + until : count + ' / 3 人有空'}</strong>
+            {span > 0 && <small>连续 {duration}</small>}
+          </div>
+        </div>
 
         <div className="ringLegend">
           {legendRows.map((row, idx) => (

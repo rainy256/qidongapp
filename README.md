@@ -22,7 +22,7 @@
 
 ## 界面与交互特性
 
-- **连续色带时间轴与响应式视图**：触屏界面的连续色带可点选半小时格查看谁有空，不会修改日程；支持悬停的宽屏可显示更密集的总览。
+- **三人日程表盘**支持切换日间和晚间。点选半小时时段即可查看谁有空，编辑时也能在盘面预览自己的草稿。
 - **浅色、暗色与触控**：跟随系统浅色或暗色模式，放大主要按钮和部分触屏控件的点按区域，顶部导航与错误提示放在同一吸顶区域。
 - **Android 返回手势与草稿保护**：系统返回键优先关闭弹窗、退出编辑态或确认是否放弃未保存日程草稿，保存期间防止误退出；切页与跨 06:00 日界线时保留有效草稿。
 - **弱网容错与网络诊断**：小队状态同步支持主备双线路仲裁与时钟对齐，单条已读回执不打断数据刷新，通知深链等待新快照或重新登录后再定位；「我的」内提供本机网络耗时诊断。
@@ -50,7 +50,7 @@ npm run build:worker    # 在本地打包 Worker
 
 ## 发布与维护
 
-- **签名与发布**：先用 [候选版工作流](.github/workflows/android-candidate.yml) 生成签名 APK 并完成真机验收。把验收记录中的候选运行编号和 APK 摘要写入 `product/RELEASE_CANDIDATE.json`，与 `product/RELEASE_VERSION` 一起提交，再由[正式工作流](.github/workflows/android-release.yml)校验并发布同一 APK。具体步骤见[维护指南](docs/PRODUCT.md#android-签名候选包与正式发布)。
+- **签名与发布**：先用 [候选版工作流](.github/workflows/android-candidate.yml) 生成签名 APK。产品回归、签名及覆盖升级兼容性自动校验通过后即可发布。把候选运行编号和 APK 摘要写入 `product/RELEASE_CANDIDATE.json`，与 `product/RELEASE_VERSION` 一起提交，再由[正式工作流](.github/workflows/android-release.yml)校验并发布同一 APK。具体步骤见[维护指南](docs/PRODUCT.md#android-签名候选包与正式发布)。
 - **后端与通知**：APK 通过 `/app-api/` 访问后端。通知保留 `/game/:id` 和 `/open/:page` 两类 HTTPS 跳转入口。部署、账号和推送配置见[产品文档](docs/PRODUCT.md)。
-- **现行维护**：[正式 Android 版维护指南](docs/PRODUCT.md) · [真机验收模板](docs/DEVICE_CHECK.md) · [优化建议与实施状态](docs/OPTIMIZATION.md)。
+- **现行维护**：[正式 Android 版维护指南](docs/PRODUCT.md) · [可选的真机排查记录](docs/DEVICE_CHECK.md) · [优化建议与实施状态](docs/OPTIMIZATION.md)。
 - **历史资料**：[第一阶段交接](docs/HANDOFF.md)、[设备兼容性探针](docs/PROBE.md)和[旧网页项目快照](https://github.com/rainy256/qidong/tree/b318ce568e217eb757dd5ff15f94df42e292636e)仅供追溯，不是当前 APK 的安装或部署步骤。
