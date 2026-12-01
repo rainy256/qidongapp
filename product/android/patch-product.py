@@ -37,7 +37,7 @@ MAIN_ACTIVITY_BODY = """extends BridgeActivity {
         if (window == null) return;
         if (android.os.Build.VERSION.SDK_INT < 35) {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-            int barColor = isNight ? 0xFF1C1821 : 0xFFFFFBF4;
+            int barColor = isNight ? 0xFF15111F : 0xFFFBF8F4;
             window.setStatusBarColor(barColor);
             if (android.os.Build.VERSION.SDK_INT >= 27) {
                 window.setNavigationBarColor(barColor);
@@ -77,7 +77,7 @@ assert styles.exists()
 st = styles.read_text(encoding="utf-8")
 light_items = (
     '        <item name="android:windowLightStatusBar">true</item>\n'
-    '        <item name="android:statusBarColor">#FFFBF4</item>\n'
+    '        <item name="android:statusBarColor">#FBF8F4</item>\n'
 )
 if 'name="android:windowLightStatusBar"' not in st:
     st, n = re.subn(
@@ -90,7 +90,7 @@ if 'name="android:windowLightStatusBar"' not in st:
 if 'name="windowSplashScreenBackground"' not in st:
     st, n = re.subn(
         r'(<style\s+name="AppTheme\.NoActionBarLaunch"[^>]*>[\s\S]*?)(    </style>)',
-        lambda m: m.group(1) + '        <item name="windowSplashScreenBackground">#FFFBF4</item>\n' + m.group(2),
+        lambda m: m.group(1) + '        <item name="windowSplashScreenBackground">#FBF8F4</item>\n' + m.group(2),
         st,
         count=1,
     )
@@ -107,12 +107,12 @@ night_styles_dir.mkdir(parents=True, exist_ok=True)
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:statusBarColor">#1C1821</item>
+        <item name="android:statusBarColor">#15111F</item>
     </style>
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="android:background">@drawable/splash</item>
-        <item name="windowSplashScreenBackground">#1C1821</item>
+        <item name="windowSplashScreenBackground">#15111F</item>
     </style>
 </resources>
 """,

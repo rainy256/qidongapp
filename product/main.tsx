@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from '@capacitor/app';
 import { Network } from '@capacitor/network';
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import { Bell, Calendar, Eye, EyeOff, Home, RefreshCw, User, X } from 'lucide-react';
+import { Bell, Calendar, Eye, EyeOff, Home, Moon, RefreshCw, Sun, User, X } from 'lucide-react';
 import { AvatarDot } from '../src/original/components/AvatarChip';
 import { HeroSquadIllustration } from '../src/original/components/GameArtwork';
 import { mergeSpans, recommend } from '../src/original/domain/recommend';
@@ -36,6 +36,7 @@ import { SuggestionBox } from './components/SuggestionBox';
 import { errorDetails, flushFeedback, queueFeedback } from './feedback';
 import { readSquadState } from './state-read';
 import { parseNativeLaunch } from './native-link.mjs';
+import { initTheme, toggleLightDarkTheme, useIsDarkTheme } from './theme';
 import {
   ApiError,
   apiRequest,
@@ -75,6 +76,7 @@ export function AppMain() {
   const [initial, setInitial] = useState(true);
   const [activation, setActivation] = useState('');
   const [showActivation, setShowActivation] = useState(false);
+  const isDarkTheme = useIsDarkTheme();
   const [activationMember, setActivationMember] = useState('m1');
   const [error, setError] = useState('');
   const [syncError, setSyncError] = useState<{ detail: string; failures: number } | null>(null);
@@ -956,7 +958,7 @@ export function AppMain() {
       <main className="appShell">
         <section className="paper loginCard">
           <div className="loginHero">
-            <HeroSquadIllustration />
+            <HeroSquadIllustration variant="login" />
             <div>
               <h1 className="brandTitle">启动！</h1>
               <p className="helperText">三人固定开黑小队</p>
@@ -1064,16 +1066,27 @@ export function AppMain() {
             <h1 className="brandTitleSm">启动！</h1>
             <span className="headerPill">固定三人 · {snap?.me.nickname || '同步中'}</span>
           </div>
-          <button
-            type="button"
-            className="btnIconGhost"
-            aria-label={manualRefreshPending ? '刷新中' : '刷新数据'}
-            aria-busy={manualRefreshPending || undefined}
-            disabled={manualRefreshPending}
-            onClick={() => void manualRefresh()}
-          >
-            <RefreshCw size={16} className={manualRefreshPending ? 'iconSpin' : undefined} aria-hidden="true" />
-          </button>
+          <div className="appHeaderActions">
+            <button
+              type="button"
+              className="btnIconGhost"
+              aria-label={isDarkTheme ? '切换浅色时砾逐光主题' : '切换暗色星空主题'}
+              title={isDarkTheme ? '切换浅色（时砾逐光）' : '切换暗色（星空表盘）'}
+              onClick={() => toggleLightDarkTheme()}
+            >
+              {isDarkTheme ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              className="btnIconGhost"
+              aria-label={manualRefreshPending ? '刷新中' : '刷新数据'}
+              aria-busy={manualRefreshPending || undefined}
+              disabled={manualRefreshPending}
+              onClick={() => void manualRefresh()}
+            >
+              <RefreshCw size={16} className={manualRefreshPending ? 'iconSpin' : undefined} aria-hidden="true" />
+            </button>
+          </div>
         </header>
 
         {(error || showSyncWarning) && (
@@ -1180,6 +1193,8 @@ export function AppMain() {
               overrideDays={snap.members.find((m) => m.id === snap.me.id)?.overrideDays}
               windowProjectionReady={snap.scheduleWindowReady !== false}
               earliestStart={Math.ceil(snap.now / 1800000)}
+              nowMs={snap.now}
+              squadMembers={snap.members}
               isSaving={busy && busyKey === 'save-schedule'}
               saveError={saveError}
               onSave={saveSchedule}
@@ -1380,4 +1395,7 @@ export function AppMain() {
 }
 
 const appRoot = document.getElementById('root');
-if (appRoot) createRoot(appRoot).render(<AppMain />);
+if (appRoot) {
+  initTheme();
+  createRoot(appRoot).render(<AppMain />);
+}

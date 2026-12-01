@@ -5,21 +5,27 @@ import styles from './GameArtwork.module.css';
 
 export { inferGameTag };
 
-export function HeroSquadIllustration() {
+type HeroSquadIllustrationProps = Readonly<{
+  variant?: 'hero' | 'login';
+}>;
+
+export function HeroSquadIllustration({ variant = 'hero' }: HeroSquadIllustrationProps) {
   const [failed, setFailed] = useState(false);
 
   if (failed) return null;
 
   return (
-    <div className={styles.heroWrap}>
-      <img
-        src="/art/hero-runner.png?v=2"
-        alt="飞奔赶来开黑的小伙伴"
-        loading="eager"
-        decoding="async"
-        className={styles.heroImg}
-        onError={() => setFailed(true)}
-      />
+    <div className={`${styles.heroFrame} ${styles.heroBob}`}>
+      <div className={`${styles.heroInner} ${variant === 'login' ? styles.heroInnerLogin : ''}`}>
+        <img
+          src="/art/hero-runner.png?v=2"
+          alt="飞奔赶来开黑的小伙伴"
+          loading="eager"
+          decoding="async"
+          className={styles.heroImg}
+          onError={() => setFailed(true)}
+        />
+      </div>
     </div>
   );
 }
@@ -29,7 +35,7 @@ type GameStickerArtProps = Readonly<{
   size?: number;
 }>;
 
-export function GameStickerArt({ game, size = 76 }: GameStickerArtProps) {
+export function GameStickerArt({ game, size = 52 }: GameStickerArtProps) {
   const [failed, setFailed] = useState(false);
   const isFullBleed = game === 'tarkov';
 

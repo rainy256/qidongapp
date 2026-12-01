@@ -27,8 +27,21 @@ import {
 } from '../../src/original/domain/time';
 import type { Answer, Night, Pick, RoomSnapshot, Slot, Span } from '../../src/original/domain/types';
 import { OverlapTimeline } from './OverlapTimeline';
+import type { WatchMemberTrack } from './WatchScheduleDial';
 import { ConfirmDialog } from './ConfirmDialog';
 import { bestFutureSpan, preserveElapsedPicks } from './overlap-layout.mjs';
+
+const DAY_WK_CHARS = ['日', '一', '二', '三', '四', '五', '六'] as const;
+
+function parseDayBadge(dateKey: string, idx: number) {
+  const parts = dateKey.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) {
+    return { wk: formatNightShort(dateKey), num: '' };
+  }
+  const [y, m, d] = parts;
+  const wk = idx === 0 ? '今' : DAY_WK_CHARS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+  return { wk, num: String(d) };
+}
 
 type DraftSegment = {
   from: Slot | null;
@@ -46,6 +59,8 @@ type ScheduleEditorProps = Readonly<{
   snapshot: RoomSnapshot;
   explicitlyUnavailable: boolean;
   earliestStart: Slot;
+  nowMs?: number;
+  squadMembers?: readonly { id: string; nickname: string }[];
   overrideDays?: readonly number[];
   windowProjectionReady?: boolean;
   isSaving: boolean;
@@ -110,6 +125,8 @@ export function ScheduleEditor({
   snapshot,
   explicitlyUnavailable,
   earliestStart,
+  nowMs,
+  squadMembers,
   overrideDays,
   windowProjectionReady = true,
   isSaving,
@@ -309,6 +326,49 @@ export function ScheduleEditor({
       .filter((p) => p.nightId === activeNight.id)
       .map((p) => ({ from: p.from, to: p.to }));
   }, [activeNight, mySubmission]);
+
+  const watchTracks = useMemo<WatchMemberTrack[]>(() => {
+    if (!activeNight) return [];
+    const viewerId = snapshot.viewer.memberId ?? '__draft_me__';
+    const subById = new Map(effectiveSubmissions.map((s) => [s.memberId, s]));
+    const roster: { id: string; nickname: string; isMe: boolean }[] = [];
+
+    if (squadMembers && squadMembers.length > 0) {
+      const meMember = squadMembers.find((m) => m.id === viewerId);
+      const others = squadMembers.filter((m) => m.id !== viewerId);
+      if (meMember) roster.push({ ...meMember, isMe: true });
+      for (const o of others) roster.push({ ...o, isMe: false });
+    } else {
+      const meSub = subById.get(viewerId);
+      roster.push({ id: viewerId, nickname: meSub?.nickname ?? '我', isMe: true });
+      for (const s of effectiveSubmissions) {
+        if (s.memberId !== viewerId) {
+          roster.push({ id: s.memberId, nickname: s.nickname, isMe: false });
+        }
+      }
+    }
+
+    // Order as [Me (inner rose / Hour), Member C (middle amber / Minute), Member B (outer violet / Second)]
+    const ordered = roster.length >= 3 ? [roster[0], roster[2], roster[1]] : roster;
+
+    return ordered.slice(0, 3).map((m) => {
+      const sub = subById.get(m.id);
+      const picks =
+        sub?.answer.kind === 'available'
+          ? sub.answer.picks.filter((p) => p.nightId === activeNight.id)
+          : [];
+      const slots48 = Array.from({ length: 48 }, (_, offset) => {
+        const slot = activeNight.from + offset;
+        return picks.some((p) => slot >= p.from && slot < p.to);
+      });
+      return { id: m.id, nickname: m.nickname, isMe: m.isMe, slots48 };
+    });
+  }, [activeNight, effectiveSubmissions, snapshot.viewer.memberId, squadMembers]);
+
+  const jumpToTodayNight = useCallback(() => {
+    const first = snapshot.nights[0];
+    if (first) setActiveNightId(first.id);
+  }, [snapshot.nights]);
 
   const markDirty = () => {
     if (draftRevision.current === null) draftRevision.current = snapshot.viewer.mineRevision;
@@ -548,39 +608,51 @@ export function ScheduleEditor({
   const renderDayTabs = () => {
     if (!activeNight) return null;
     return (
-      <div className={styles.nightTabs} role="group" aria-label="选择日期">
-        {snapshot.nights.map((night) => {
-          const selected = night.id === activeNight.id;
-          const peak = peakByNight.get(night.id) ?? 0;
-          const hasOverride = overrideDaySet.has(night.from);
-          const hasPick = isEditing
-            ? draftMode === 'available' &&
-              (draftByNight[night.id] ?? []).some(
-                (s) => s.from !== null && s.to !== null && s.to > Math.max(s.from, earliestStart),
-              )
-            : mySubmission?.answer.kind === 'available' &&
-              mySubmission.answer.picks.some((p) => p.nightId === night.id && p.to > earliestStart);
-          return (
-            <button
-              key={night.id}
-              type="button"
-              aria-pressed={selected}
-              className={`${styles.nightTab} ${selected ? styles.nightTabActive : ''}`}
-              onClick={() => setActiveNightId(night.id)}
-            >
-              <span className={`${styles.tabDate} tabular`}>
-                {formatNightShort(night.dateKey)}
-                {hasOverride && (
-                  <span className={styles.overrideTag} title="已单日调整" aria-label="已单日调整">
-                    改
-                  </span>
-                )}
-                {hasPick && <span className={styles.pickDot} aria-label="已选时段" />}
-              </span>
-              {peak > 0 && <span className={`${styles.tabPeak} tabular`}>{peak}人空</span>}
-            </button>
-          );
-        })}
+      <div className={styles.nightTabsWrap}>
+        <div className={styles.nightTabs} role="group" aria-label="选择日期">
+          {snapshot.nights.map((night, idx) => {
+            const selected = night.id === activeNight.id;
+            const peak = peakByNight.get(night.id) ?? 0;
+            const hasOverride = overrideDaySet.has(night.from);
+            const hasPick = isEditing
+              ? draftMode === 'available' &&
+                (draftByNight[night.id] ?? []).some(
+                  (s) => s.from !== null && s.to !== null && s.to > Math.max(s.from, earliestStart),
+                )
+              : mySubmission?.answer.kind === 'available' &&
+                mySubmission.answer.picks.some((p) => p.nightId === night.id && p.to > earliestStart);
+            const badge = parseDayBadge(night.dateKey, idx);
+            const dotTone = peak >= snapshot.targetPlayers ? styles.dotFull : peak >= 2 ? styles.dotPart : '';
+            return (
+              <button
+                key={night.id}
+                type="button"
+                aria-pressed={selected}
+                aria-label={`${formatNightShort(night.dateKey)}${hasOverride ? '（已单日调整）' : ''}${peak > 0 ? `，最高${peak}人有空` : ''}`}
+                className={`${styles.nightTab} ${selected ? styles.nightTabActive : ''}`}
+                onClick={() => setActiveNightId(night.id)}
+              >
+                <span className={styles.tabWk}>
+                  {badge.wk}
+                  {hasOverride && (
+                    <span className={styles.overrideTag} title="已单日调整" aria-hidden="true">
+                      改
+                    </span>
+                  )}
+                </span>
+                <span className={`${styles.tabDate} tabular`}>
+                  {badge.num || formatNightShort(night.dateKey)}
+                  {hasPick && <span className={styles.pickDot} aria-label="已选时段" />}
+                </span>
+                <span className={styles.dayDots} aria-hidden="true">
+                  <span className={`${styles.dayDot} ${peak >= 1 ? dotTone : ''}`} />
+                  <span className={`${styles.dayDot} ${peak >= 2 ? dotTone : ''}`} />
+                  <span className={`${styles.dayDot} ${peak >= 3 ? dotTone : ''}`} />
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
     );
   };
@@ -628,6 +700,9 @@ export function ScheduleEditor({
               targetPlayers={snapshot.targetPlayers}
               durationSlots={snapshot.durationSlots}
               bestCandidate={bestActiveNightCandidate}
+              tracks={watchTracks}
+              nowMs={nowMs}
+              onJumpNow={jumpToTodayNight}
             />
           </>
         )}
@@ -822,6 +897,9 @@ export function ScheduleEditor({
           targetPlayers={snapshot.targetPlayers}
           durationSlots={snapshot.durationSlots}
           bestCandidate={bestActiveNightCandidate}
+          tracks={watchTracks}
+          nowMs={nowMs}
+          onJumpNow={jumpToTodayNight}
         />
       </section>
 
