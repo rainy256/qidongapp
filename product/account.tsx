@@ -36,11 +36,11 @@ function generateRandomPassphrase(length = 24): string {
 export function AccountPanel({
   token,
   apiBase,
-  onSession,
+  beginSessionChange,
 }: {
   token: string;
   apiBase: string;
-  onSession: (token: string | null) => Promise<void>;
+  beginSessionChange: () => ((token: string | null) => Promise<boolean>) | null;
 }) {
   const [state, setState] = useState<Account | null>(null);
   const [current, setCurrent] = useState('');
@@ -110,13 +110,15 @@ export function AccountPanel({
 
   async function executeSave() {
     if (!state || !valid || busy) return;
+    const completeSessionChange = beginSessionChange();
+    if (!completeSessionChange) return;
     setBusy(true);
     setNotice('');
     try {
       const r = await apiRequest<{token?: string}>(apiBase, '/api/account/password', token, { password, currentPassword: current });
       const next = r.token;
       if (!next) throw Error('missing_session');
-      await onSession(next);
+      if (!(await completeSessionChange(next))) return;
       setCurrent('');
       setPassword('');
       setConfirm('');
@@ -152,12 +154,14 @@ export function AccountPanel({
 
   async function executeRevoke(target: Device) {
     if (busy || !state) return;
+    const completeSessionChange = beginSessionChange();
+    if (!completeSessionChange) return;
     setBusy(true);
     setNotice('');
     try {
       await apiRequest(apiBase, '/api/account/revoke', token, { id: target.id });
       if (target.id === state.currentSession) {
-        await onSession(null);
+        await completeSessionChange(null);
       } else {
         setState(old => old && {...old, sessions: old.sessions.filter(device => device.id !== target.id)});
         setNoticeTone('info');

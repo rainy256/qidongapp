@@ -56,6 +56,8 @@ const SecureSession = registerPlugin<StartupStorage & {
   clear(): Promise<void>;
 }>('SecureSession');
 
+type SessionOwner = Readonly<{ generation: number; token: string | null }>;
+
 const NAV_TABS: { id: Page; label: string }[] = [
   { id: 'home', label: '首页' },
   { id: 'schedule', label: '日程' },
@@ -113,6 +115,7 @@ export function AppMain() {
   const refreshLoop = useRef<ReturnType<typeof createRefreshLoop> | null>(null);
   const lastReadScheduleRevision = useRef<number | undefined>(undefined);
   const session = useRef<string | null>(null);
+  const sessionStorageTail = useRef<Promise<void>>(Promise.resolve());
   const feedbackOwner = useRef<{token: string; id: string} | null>(null);
   const confirmedReadsRef = useRef<{
     generation: number;
@@ -170,6 +173,30 @@ export function AppMain() {
     inFlightReadRetriesRef.current.clear();
     return nextGeneration;
   }, [updateReservationCreation]);
+
+  const persistSession = useCallback((owner: SessionOwner, next: string | null, afterWrite?: () => void) => {
+    const isCurrent = () => owner.generation === requestSerial.current && owner.token === session.current;
+    if (!isCurrent()) return Promise.resolve(false);
+    // A native write already in flight cannot be cancelled. Queue expiry and
+    // re-login behind it so the new session is always the last one persisted.
+    const operation = sessionStorageTail.current.then(async () => {
+      if (!isCurrent()) return false;
+      try {
+        if (Capacitor.isNativePlatform()) {
+          if (next === null) await SecureSession.clear();
+          else await SecureSession.set({ token: next });
+        }
+      } catch (err) {
+        if (!isCurrent()) return false;
+        throw err;
+      }
+      if (!isCurrent()) return false;
+      afterWrite?.();
+      return true;
+    });
+    sessionStorageTail.current = operation.then(() => undefined, () => undefined);
+    return operation;
+  }, []);
 
   const recordConfirmedRead = useCallback((generation: number, target: ReadTarget, readAt: number) => {
     if (confirmedReadsRef.current.generation !== generation) {
@@ -355,7 +382,7 @@ export function AppMain() {
         const preservedLaunch =
           pendingExternalLaunchRef.current ??
           (focusInviteRef.current ? { kind: 'invite' as const, id: focusInviteRef.current } : null);
-        advanceSessionGeneration();
+        const generation = advanceSessionGeneration();
         session.current = null;
         setToken(null);
         setSnap(null);
@@ -370,7 +397,7 @@ export function AppMain() {
         resetNavigationFocus();
         pendingExternalLaunchRef.current = preservedLaunch;
         if (Capacitor.isNativePlatform()) {
-          void SecureSession.clear().catch(() => {});
+          void persistSession({ generation, token: null }, null).catch(() => {});
         }
         setSyncError(null);
         setError('登录状态已失效，请使用个人口令重新登录。');
@@ -380,7 +407,7 @@ export function AppMain() {
       return false;
     }
     }, afterCurrent);
-  }, [advanceSessionGeneration, flushPendingReadRetries, resetNavigationFocus]);
+  }, [advanceSessionGeneration, flushPendingReadRetries, persistSession, resetNavigationFocus]);
 
   const reloadSchedule = useCallback(async (rejectedRevision?: number) => {
     const generation = requestSerial.current;
@@ -606,7 +633,8 @@ export function AppMain() {
 
   async function activate(e: FormEvent) {
     e.preventDefault();
-    if (actionLock.current || !activation.trim()) return;
+    if (actionLock.current || session.current !== null || !activation.trim()) return;
+    const owner = { generation: requestSerial.current, token: null };
     actionLock.current = true;
     setBusy(true);
     setBusyKey('login');
@@ -620,19 +648,19 @@ export function AppMain() {
       );
       const next = r.token;
       if (!next) throw Error('no_session');
-      if (Capacitor.isNativePlatform()) {
-        await SecureSession.set({ token: next });
-      }
-      advanceSessionGeneration();
-      setNudgeCooldowns({});
-      session.current = next;
-      setToken(next);
-      setActivation('');
-      setShowActivation(false);
-      if (pendingExternalLaunchRef.current) {
-        applyLaunch(pendingExternalLaunchRef.current);
-      }
+      await persistSession(owner, next, () => {
+        advanceSessionGeneration();
+        setNudgeCooldowns({});
+        session.current = next;
+        setToken(next);
+        setActivation('');
+        setShowActivation(false);
+        if (pendingExternalLaunchRef.current) {
+          applyLaunch(pendingExternalLaunchRef.current);
+        }
+      });
     } catch (err) {
+      if (owner.generation !== requestSerial.current || session.current !== owner.token) return;
       setError(
         err instanceof ApiError && err.code === 'invalid_login'
           ? '身份或口令不正确；已激活的旧设备需先在「我的」设置长期口令。'
@@ -643,6 +671,34 @@ export function AppMain() {
       setBusy(false);
       setBusyKey(null);
     }
+  }
+
+  function beginAccountSessionChange(expectedToken: string) {
+    if (session.current !== expectedToken) return null;
+    // Capture the origin before sending the account request, not on receipt.
+    const owner = { generation: requestSerial.current, token: expectedToken };
+    return (next: string | null) => persistSession(owner, next, () => {
+      advanceSessionGeneration();
+      session.current = next;
+      setToken(next);
+      if (next === null) {
+        setSnap(null);
+        measurement.current = null;
+        setDiagnostics(null);
+        setScheduleDirty(false);
+        setSaveError(null);
+        setNickname('');
+        setNickDirty(false);
+        lastServerNickname.current = '';
+        setNudgeCooldowns({});
+        resetNavigationFocus();
+        setPage('home');
+        setError('');
+        setSyncError(null);
+      } else {
+        void refresh();
+      }
+    });
   }
 
   const memberId = snap?.me.id;
@@ -1323,32 +1379,7 @@ export function AppMain() {
                 key={snap.me.id}
                 token={token}
                 apiBase={apiBase}
-                onSession={async (next) => {
-                  if (Capacitor.isNativePlatform()) {
-                    if (next) await SecureSession.set({ token: next });
-                    else await SecureSession.clear();
-                  }
-                  advanceSessionGeneration();
-                  session.current = next;
-                  setToken(next);
-                  if (!next) {
-                    setSnap(null);
-                    measurement.current = null;
-                    setDiagnostics(null);
-                    setScheduleDirty(false);
-                    setSaveError(null);
-                    setNickname('');
-                    setNickDirty(false);
-                    lastServerNickname.current = '';
-                    setNudgeCooldowns({});
-                    resetNavigationFocus();
-                    setPage('home');
-                    setError('');
-                    setSyncError(null);
-                  } else {
-                    void refresh();
-                  }
-                }}
+                beginSessionChange={() => beginAccountSessionChange(token)}
               />
 
               <PushSettings token={token} apiBase={apiBase} />
