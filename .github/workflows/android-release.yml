@@ -64,3 +64,10 @@ jobs:
           python3 product/scripts/release-gate.py --tag "$RELEASE_TAG" --pin-tag-to "$RELEASE_COMMIT"
           gh release create "$RELEASE_TAG" --verify-tag --title "启动！ $RELEASE_TAG" --generate-notes \
             "$RUNNER_TEMP/verified-release/qidongapp.apk" "$RUNNER_TEMP/verified-release/qidongapp.apk.sha256"
+  mirror:
+    needs: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/android-mirror.yml
+    secrets:
+      QIDONG_UPDATES_CF_TOKEN: ${{ secrets.QIDONG_UPDATES_CF_TOKEN }}

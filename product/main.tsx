@@ -22,6 +22,7 @@ import { HomeView } from './components/HomeView';
 import { SecureSessionStartup, type StartupStorage } from './components/SecureSessionStartup';
 import { MessagesView } from './components/MessagesView';
 import { ScheduleEditor, type ScheduleSaveError } from './components/ScheduleEditor';
+import { UpdateHint } from './components/UpdateHint';
 import { PushSettings, ReservationPanel, VersionSettings, WeeklyTemplate } from './features';
 import { createRefreshGate } from './refresh-gate.mjs';
 import { createRefreshLoop } from './refresh-loop.mjs';
@@ -1170,6 +1171,7 @@ export function AppMain() {
       {syncError && snap && !showSyncWarning && page !== 'home' && (
         <p className="helperText" role="status">正在重连，当前显示上次同步的数据。</p>
       )}
+      {page === 'home' && snap && <UpdateHint apiBase={apiBase} token={token} active={active} />}
       {page === 'home' && inviteNotice && <p role="status" className="helperText">{inviteNotice}</p>}
 
       {!snap ? (

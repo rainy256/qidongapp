@@ -32,7 +32,7 @@
 
 1. 在 `main` 更新 `product/CANDIDATE_VERSION`，触发[签名候选版](../.github/workflows/android-candidate.yml)。工作流运行产品回归、构建并签名 APK，校验上一正式包的摘要，再比对两个包的包名、签名证书和 versionCode。
 2. 自 v0.2.2 起，候选工作流成功即满足发布验收要求。构建摘要与产物中的 `release-check.md` 提供版本、候选运行编号和 APK SHA-256。将其中的 JSON 写入 `product/RELEASE_CANDIDATE.json`，与相同版本的 `product/RELEASE_VERSION` 一起提交到 `main`。
-3. [正式工作流](../.github/workflows/android-release.yml)复核运行结果、构建输入、APK 摘要和升级兼容性，再把同一份签名 APK 及校验文件发布到 GitHub Releases。构建输入变化或产物过期时，重新生成并自动校验候选包。
+3. [正式工作流](../.github/workflows/android-release.yml)复核运行结果、构建输入、APK 摘要和升级兼容性，再把同一份签名 APK 及校验文件发布到 GitHub Releases。构建输入变化或产物过期时，重新生成并自动校验候选包。正式发布后由[第一方 APK 镜像流程](APK_UPDATES.md)独立同步并验证同一签名文件；GitHub 已发布不等同于镜像已生效。
 4. 遇到特定机型、通知或弱网问题时，可按[真机排查记录](DEVICE_CHECK.md)复现并记录。常规发版无需人工试装或真机确认。
 
 ## 建议信箱与设备报错

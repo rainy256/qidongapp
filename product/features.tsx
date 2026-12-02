@@ -5,6 +5,7 @@ import type { Candidate, GameTag } from '../src/original/domain/types';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { FeedbackReceipt } from './components/SuggestionBox';
 import type { ReservationCreation, ReservationCreateRequest } from './reservation-create';
+import { checkRelease, codeOf } from './update-channel';
 import { appVersion, errorDetails, queueFeedback } from './feedback';
 import {
   apiRequest,
@@ -1188,17 +1189,11 @@ export function VersionSettings({ token, apiBase, memberId }: { token: string; a
     setNotice('');
     setReportId(null);
     try {
-      const d = await apiRequest<{available: boolean; versionCode: number; version: string; url?: string}>(
-        apiBase, '/api/version', token,
-      );
-      const parts = current.split('.').map(Number);
-      const code = parts[0] * 1000000 + parts[1] * 1000 + parts[2];
-      if (d?.available === false) {
+      const d = await checkRelease(apiBase, token);
+      const code = codeOf(current);
+      if (code === null) throw new SyntaxError('invalid_version_response');
+      if (!d.available) {
         setNotice('尚无正式签名发布版。');
-      } else if (d?.available !== true || !Number.isSafeInteger(d.versionCode) ||
-        typeof d.version !== 'string' || !d.version || typeof d.url !== 'string' ||
-        !d.url.startsWith('https://github.com/rainy256/qidongapp/releases/download/')) {
-        throw new SyntaxError('invalid_version_response');
       } else if (d.versionCode > code) {
         setNotice(`发现新版本 ${d.version}`);
         setUrl(d.url);
@@ -1210,7 +1205,7 @@ export function VersionSettings({ token, apiBase, memberId }: { token: string; a
       const id = queueFeedback(apiBase, token, memberId, details);
       setReportId(id);
       const detail = details.reason === 'offline' ? '设备离线'
-        : details.reason.startsWith('release_') ? '暂时无法读取 GitHub 发布信息'
+        : details.reason.startsWith('release_') ? '暂时无法读取更新服务的发布信息'
         : formatErrorMessage(error);
       setNotice(`检查更新失败，${detail}。${id ? '' : '反馈暂时无法保存在本机。'}`);
     } finally {

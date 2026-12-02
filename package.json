@@ -8,7 +8,7 @@
     "test": "node --test tests/*.test.mjs",
     "build:worker": "npx --yes wrangler@4.168.0 deploy --config product/wrangler.example.jsonc --dry-run --outdir .wrangler/qidongapp-worker",
     "build:product": "tsc -p product/tsconfig.json && vite build --config product/vite.config.ts",
-    "test:product": "node --test product/tests/*.test.mjs && python3 product/tests/schema_test.py && python3 -B product/tests/release_gate_test.py && vitest run src/original/domain/recommend.test.ts product/tests/*.test.ts product/tests/*.test.tsx"
+    "test:product": "node --test product/tests/*.test.mjs && python3 product/tests/schema_test.py && python3 -B product/tests/release_gate_test.py && python3 -B product/tests/mirror_publish_test.py && vitest run src/original/domain/recommend.test.ts product/tests/*.test.ts product/tests/*.test.tsx"
   },
   "dependencies": {
     "@capacitor/core": "7.0.1",

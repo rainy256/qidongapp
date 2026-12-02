@@ -1,0 +1,8 @@
+{
+  "name": "qidongapp-updates",
+  "compatibility_date": "2026-11-24",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "updates.apexdaishi.xyz", "custom_domain": true }],
+  "assets": { "directory": "./site", "html_handling": "none", "not_found_handling": "none" }
+}

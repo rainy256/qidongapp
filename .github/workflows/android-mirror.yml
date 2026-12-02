@@ -1,0 +1,57 @@
+name: Publish verified APK mirror
+on:
+  workflow_call:
+    secrets:
+      QIDONG_UPDATES_CF_TOKEN:
+        required: true
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: qidongapp-first-party-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.ref == 'refs/heads/main' && github.repository == 'rainy256/qidongapp'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;35.0.0'
+      - name: Stage all accepted APKs and immutable archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B product/scripts/publish-mirror.py sync
+      - name: Refuse stale release pointer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B product/scripts/publish-mirror.py assert-latest
+      - name: Atomically deploy the dedicated update mirror (no app Worker, D1, R2 or signing key)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.QIDONG_UPDATES_CF_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.QIDONG_UPDATES_CF_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo 'Missing dedicated mirror deployment credentials'; exit 1; }
+          npx --yes wrangler@4.168.0 deploy --config product/updates/wrangler.jsonc
+      - name: Verify public pointer and actual downloaded APK after propagation
+        run: |
+          for delay in 0 3 8 15 30; do
+            sleep "$delay"
+            if python3 -B product/scripts/publish-mirror.py verify-live; then exit 0; fi
+          done
+          exit 1

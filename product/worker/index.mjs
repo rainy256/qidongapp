@@ -36,7 +36,7 @@ export default {async fetch(req,env,ctx){
   if(path==='/api/account'||path.startsWith('/api/account/'))return await account(req,env,auth,req.method==='POST'?await body(req):null,now,json);
   if(path==='/api/feedback'&&req.method==='POST')return await acceptFeedback(req,env,me,now,json);
   if(path==='/api/version'&&req.method==='GET'){
-   try{return json(await latestVersion());}
+   try{return json(await latestVersion({mirror:u.searchParams.get('source')==='mirror'}));}
    catch(e){return json({error:'version_unavailable',...(e instanceof ReleaseError?{reason:e.message,upstreamStatus:e.status}:{})},503);}
   }
   if(path==='/api/push'&&req.method==='GET'){

@@ -282,3 +282,43 @@ test('old-window accepted mutation retains its existing replay, but new mutation
   assert.deepEqual(fx.rows(),before);
  }finally{Date.now=realNow;db?.close();}
 });
+
+// Exercise the authenticated API as an APK sees it through its normal gateway.
+test('app-api/version keeps old downloads compatible and opts new APKs into the first-party mirror', async () => {
+  const {default: entry} = await import('../worker/api-entry.mjs');
+  const {UPDATE_ORIGIN} = await import('../worker/version.mjs');
+  const {db, env} = setup();
+  const token = mut().replaceAll('-', '') + mut().replaceAll('-', '');
+  db.prepare("UPDATE app_members SET token_hash=? WHERE id='m1'").run(await digest(token));
+  const originalFetch = globalThis.fetch;
+  let calls = 0, offline = false;
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, UPDATE_ORIGIN + '/latest.json');
+    assert.equal(new Headers(init.headers).get('Authorization'), null);
+    calls++;
+    return offline ? new Response(null, {status: 404}) :
+      Response.json({schema:1, version:'0.2.2', versionCode:2002, size:3900000, sha256:'1a'.repeat(32)});
+  };
+  const query = (suffix, auth = true) => entry.fetch(new Request('https://qidong.apexdaishi.xyz/app-api/version' + suffix, {
+    headers: auth ? {Authorization: 'Bearer ' + token} : {},
+  }), {APP: {fetch: req => worker.fetch(req, env, {})}});
+  try {
+    assert.equal((await query('?source=mirror', false)).status, 401);
+    assert.equal(calls, 0);
+    for (const [suffix, base] of [['', 'https://github.com/rainy256/qidongapp/releases/download'],
+      ['?source=unknown', 'https://github.com/rainy256/qidongapp/releases/download'], ['?source=mirror', UPDATE_ORIGIN + '/releases']]) {
+      const r = await query(suffix);
+      assert.equal(r.status, 200);
+      assert.equal(r.headers.get('cache-control'), 'no-store');
+      assert.deepEqual(await r.json(), {available:true, version:'0.2.2', versionCode:2002, url:base + '/v0.2.2/qidongapp.apk'});
+    }
+    offline = true;
+    const r = await query('?source=mirror');
+    assert.equal(r.status, 503);
+    assert.deepEqual(await r.json(), {error:'version_unavailable', reason:'release_http', upstreamStatus:404});
+    assert.equal(calls, 4);
+  } finally {
+    globalThis.fetch = originalFetch;
+    db.close();
+  }
+});
