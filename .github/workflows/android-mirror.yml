@@ -47,7 +47,13 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.QIDONG_UPDATES_CF_ACCOUNT_ID }}
         run: |
           test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo 'Missing dedicated mirror deployment credentials'; exit 1; }
-          npx --yes wrangler@4.168.0 deploy --config product/updates/wrangler.jsonc
+          # The custom domain is already bound. Only publish a version of the mirror Worker.
+          config=product/updates/wrangler.jsonc
+          upload_record=$(mktemp)
+          WRANGLER_OUTPUT_FILE_PATH="$upload_record" npx --yes wrangler@4.168.0 versions upload --config "$config"
+          version_id=$(jq -ers 'map(select(.type == "version-upload" and .worker_name == "qidongapp-updates")) | select(length == 1) | .[0].version_id' "$upload_record")
+          [[ "$version_id" =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]
+          npx --yes wrangler@4.168.0 versions deploy "$version_id@100%" --yes --config "$config"
       - name: Verify public pointer and actual downloaded APK after propagation
         run: |
           for delay in 0 3 8 15 30; do
