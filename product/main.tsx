@@ -22,7 +22,7 @@ import { HomeView } from './components/HomeView';
 import { SecureSessionStartup, type StartupStorage } from './components/SecureSessionStartup';
 import { MessagesView } from './components/MessagesView';
 import { ScheduleEditor, type ScheduleSaveError } from './components/ScheduleEditor';
-import { UpdateHint } from './components/UpdateHint';
+import { UpdateHint, UPDATE_NETWORK_ONLINE } from './components/UpdateHint';
 import { PushSettings, ReservationPanel, VersionSettings, WeeklyTemplate } from './features';
 import { createRefreshGate } from './refresh-gate.mjs';
 import { createRefreshLoop } from './refresh-loop.mjs';
@@ -496,8 +496,10 @@ export function AppMain() {
     const offline = () => measurement.current?.connectivity(false);
     const online = () => { measurement.current?.connectivity(true); wake(); };
     const network = Network.addListener('networkStatusChange', status => {
-      if (status.connected) online();
-      else offline();
+      if (status.connected) {
+        online();
+        window.dispatchEvent(new Event(UPDATE_NETWORK_ONLINE));
+      } else offline();
     });
     const b = App.addListener('appUrlOpen', (e) => receive(e.url));
     const back = App.addListener('backButton', () => {

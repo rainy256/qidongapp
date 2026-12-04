@@ -9,6 +9,9 @@ function store(key: string, value: string) {
   try { localStorage.setItem(key, value); } catch { /* private storage is optional */ }
 }
 
+// Forwarded by AppMain's existing Capacitor network listener.
+export const UPDATE_NETWORK_ONLINE = 'qidong:update-network-online';
+
 // Independent from squad sync. No download, modal, push, or error report on startup.
 export function UpdateHint({apiBase, token, active}: {apiBase: string; token: string; active: boolean}) {
   const [release, setRelease] = useState<Release | null>(null);
@@ -30,20 +33,58 @@ export function UpdateHint({apiBase, token, active}: {apiBase: string; token: st
       } catch { /* drop invalid cache, including a URL outside the allow list */ }
       return null;
     })();
-    if (cache?.data && now - cache.at < UPDATE_THROTTLE) { show(cache.data); return; }
-    if (!cache?.data && cache && now - cache.at < UPDATE_RETRY) return;
-    const timer = setTimeout(async () => {
-      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
+    let nextAt = cache ? cache.at + (cache.data ? UPDATE_THROTTLE : UPDATE_RETRY) : 0;
+    if (cache?.data && now < nextAt) show(cache.data);
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let inFlight = false;
+    const eligible = () => !ctl.signal.aborted && document.visibilityState !== 'hidden' && navigator.onLine !== false;
+    const schedule = () => {
+      if (!eligible()) {
+        if (timer !== undefined) clearTimeout(timer);
+        timer = undefined;
+        return;
+      }
+      if (inFlight || timer !== undefined) return;
+      // Keep the startup/recovery delay and never bypass either cooldown.
+      timer = setTimeout(run, Math.max(4500, nextAt - Date.now()));
+    };
+    const run = async () => {
+      timer = undefined;
+      if (!eligible()) return;
+      if (Date.now() < nextAt) { schedule(); return; }
+      inFlight = true;
       try {
         const r = await checkRelease(apiBase, token, ctl.signal);
         if (ctl.signal.aborted) return;
-        store(storageKey, JSON.stringify({at: Date.now(), data: r}));
+        const at = Date.now();
+        nextAt = at + UPDATE_THROTTLE;
+        store(storageKey, JSON.stringify({at, data: r}));
         show(r);
       } catch {
-        if (!ctl.signal.aborted) store(storageKey, JSON.stringify({at: Date.now()}));
+        if (!ctl.signal.aborted) {
+          const at = Date.now();
+          nextAt = at + UPDATE_RETRY;
+          store(storageKey, JSON.stringify({at}));
+        }
+      } finally {
+        inFlight = false;
+        schedule();
       }
-    }, 4500);
-    return () => { clearTimeout(timer); ctl.abort(); };
+    };
+    window.addEventListener('online', schedule);
+    window.addEventListener('offline', schedule);
+    window.addEventListener(UPDATE_NETWORK_ONLINE, schedule);
+    document.addEventListener('visibilitychange', schedule);
+    schedule();
+    return () => {
+      ctl.abort();
+      if (timer !== undefined) clearTimeout(timer);
+      window.removeEventListener('online', schedule);
+      window.removeEventListener('offline', schedule);
+      window.removeEventListener(UPDATE_NETWORK_ONLINE, schedule);
+      document.removeEventListener('visibilitychange', schedule);
+    };
   }, [token, apiBase, active, storageKey, dismissedKey]);
   if (!release) return null;
   return <section className="paper" aria-label="可选更新">
